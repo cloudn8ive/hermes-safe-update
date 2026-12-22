@@ -34,12 +34,13 @@ Hermes builds on 2026-10-01; see
 It is one `.exe` with no installer and nothing to compile. It is not
 affiliated with Nous Research (see [NOTICE](NOTICE)).
 
-## Demo
+## See it in action
 
 https://github.com/user-attachments/assets/b5d8bc18-94bf-46fe-9b4d-f7ddda0ba33d
 
-What it does in 29 seconds, with sound. A narrated 77-second walk through a full
-update is in [What a run does](docs/running.md#on-the-screen).
+The 29-second teaser. GitHub starts videos muted: click the speaker icon for sound.
+For a full update from start to finish, watch the narrated
+[77-second demo](docs/running.md#demo).
 
 ### What it looks like
 
@@ -168,7 +169,7 @@ Hermes Agent v1.0.8, read on 2026-12-21, next to hermes-safe-update 0.10.0.
 | Exit codes | 0, 1, 2 (refused install), 130. | 0 ok, 1 needs attention, 2 launcher not found, 3 cancelled before any change, 4 pre-flight stop, 5 not a source checkout, 6 settings command refused, 64 usage; with a summary card (see [Exit codes](docs/troubleshooting.md#exit-codes)). |
 
 Hermes does better on code rollback, multi-agent fleets (`--plan`, per-agent
-receipts) and on supporting more install types. The full 34-row table, with
+receipts) and on supporting more install types. The full comparison in 34 points, with
 sources, what could not be verified and what has run for real:
 [docs/comparison.md](docs/comparison.md).
 

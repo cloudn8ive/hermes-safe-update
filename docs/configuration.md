@@ -37,14 +37,23 @@ Do not copy it between machines.
 
 - [paths](#paths)
 - [tunables](#tunables)
+  - [`confirm_timeout_s`](#confirm_timeout_s)
 - [theme](#theme)
 - [mirror](#mirror)
 - [settings](#settings)
 - [desktop](#desktop)
 - [update](#update)
+  - [`channel`](#channel)
+  - [`older_release`](#older_release)
+  - [`target`](#target)
 - [github](#github)
+  - [`token_file`](#token_file)
 - [preflight](#preflight)
+  - [`acl_check`](#acl_check)
+  - [`arm64_toolchain`](#arm64_toolchain)
 - [extras](#extras)
+  - [`plugins`](#plugins)
+  - [`tools`](#tools)
 - [statedb](#statedb)
 - [hooks](#hooks)
   - [`when: offline`](#when-offline)
@@ -73,7 +82,7 @@ three fields only.
 | `idle_window_s` | 180 | A session active within this many seconds counts as busy. |
 | `idle_poll_s` | 60 | How often busy sessions are re-checked while waiting. |
 | `idle_wait_max_s` | 1800 | Give up (nothing changed, exit 3) after waiting this long. |
-| `confirm_timeout_s` | 600 | The final "Press Y" prompt aborts after this (10 minutes; the prompt and the footer count in minutes from two minutes on, in seconds below that). `--delay N` overrides it. If the answer comes more than 60 seconds after the prompt appeared, busy sessions are checked once more before Hermes closes; if a chat is busy again, Safe Update goes back to waiting for idle (A to abort, F to close anyway; the idle limit starts again) and then asks for `Y` again. That check is not repeated after F, `--yes` or `--unattended`. Hermes' checkout lock is looked at again in every mode, right before Hermes closes, whenever the last look is more than 60 seconds old (a long prompt wait, a long wait for idle sessions, F, `--yes`, `--unattended`); if an update has started meanwhile (the lock is held), the run stops with exit 4, nothing closed. |
+| `confirm_timeout_s` | 600 | The final "Press Y" prompt aborts after this (10 minutes). `--delay N` overrides it. [Details](#confirm_timeout_s) |
 | `graceful_close_s` | 30 | How long the desktop app gets to close before it is forced. |
 | `update_timeout_s` | 5400 | Hard cap for `hermes update` (90 minutes); then its whole process tree is stopped. |
 | `silent_warn_s` | 600 | Note once in the log when the update prints nothing for this long. |
@@ -85,6 +94,14 @@ three fields only.
 | `estimate_class_min`, `estimate_class_max` | 0.8, 2.5 | Clamp for that scale factor. |
 | `history_keep` | 40 | Timing records kept (full updates and other runs are counted separately). |
 | `step_seconds` | see example file | Seed estimate per step, used until timing history exists. Keys: `local remote procs wait close gateway_stop fetch pull pydeps frontend desktop package finalize restart verify settings relaunch cleanup cua hooks hooks_offline sessions gc_preview cua_status`. `wait: 0` means "waiting on you", never estimated. |
+
+### `confirm_timeout_s`
+
+The final "Press Y" prompt aborts after this (10 minutes; the prompt and the footer count in minutes from two minutes on, in seconds below that). `--delay N` overrides it.
+
+If the answer comes more than 60 seconds after the prompt appeared, busy sessions are checked once more before Hermes closes; if a chat is busy again, Safe Update goes back to waiting for idle (A to abort, F to close anyway; the idle limit starts again) and then asks for `Y` again. That check is not repeated after F, `--yes` or `--unattended`.
+
+Hermes' checkout lock is looked at again in every mode, right before Hermes closes, whenever the last look is more than 60 seconds old (a long prompt wait, a long wait for idle sessions, F, `--yes`, `--unattended`); if an update has started meanwhile (the lock is held), the run stops with exit 4, nothing closed.
 
 ## theme
 
@@ -170,9 +187,9 @@ shows Hermes' channel, this setting and what the next run will do.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `channel` | `"follow"` | `"follow"`: use the channel Hermes resolves for this install: its per-install record (Settings, About, or `hermes update --set-channel`), else `stable` for a checkout of the official GitHub repo and `main` for a fork or mirror origin. When that is `main` the run is exactly as before channels existed (`hermes update --yes --keep-stash --branch main`); for `stable` the run passes no channel flag and Hermes' own `--check` says whether a release is waiting. `"stable"`: always update to the latest release (`--channel stable`); a Hermes without release channels (older than v0.21.6) stops in the pre-flight, exit 4, before anything is closed. `"main"`: always the tip of main (`--branch main`), whatever Hermes' channel is; works on every Hermes version. Any other value is a configuration error (exit 64) that names the line. |
-| `older_release` | `"wait"` | What a run on the stable channel does when the latest release is not newer than your build. `"wait"`: Safe Update never moves Hermes back. A release that is an ancestor of your build, diverged from it, or that git and GitHub cannot prove to contain it (a shallow clone, the release commit not in the checkout and GitHub unable to compare it, an unknown installed commit) ends the run like an up-to-date one: exit 0, "Waiting for stable: ...", nothing changed, nothing asked, no repair offer, also with `--unattended` and `check`. A release that contains your build is updated to as usual. While it waits, `repair`, `--force` and finishing an unfinished update are refused (exit 4, nothing changed) because each would run `hermes update` for the stable channel, which moves Hermes back with no question; the message names `--channel main` for one run and says that this also updates Hermes to the newest main commits. `"ask"`: the older behaviour: an attended run asks for an explicit `Y` that names both versions, `--unattended` and `check` stop (exit 4). `--allow-rollback` on `run`, `repair` and `check` is `"ask"` for one run. A pinned run (`target`) whose pin is not installed does not wait like that: it ends with `Target: vX NOT REACHABLE` and exit 4. Applies to the stable channel only (`update.channel: stable`, `--channel stable`, or `follow` resolving to stable); main never waits. Any other value is a configuration error (exit 64). |
-| `target` | `""` | Pin the run to one Hermes release tag, written `vMAJOR.MINOR.PATCH` (for example `"v1.0.7"`). `""` means no pin. `--target vX.Y.Z` on `run`, `repair` and `check` beats the key for one run. Hermes' own `hermes update` cannot install a chosen tag (a release channel always installs its newest release), so a pinned run goes on only when the release Hermes would install **is** the pin; it never goes newer. Stops, all before anything is closed unless noted: an unknown or unpublished tag; a newer release than the pin is out and the pin is not installed (exit 4); the main channel, which has no releases, or a preview channel; a pin that is not installed while Hermes waits for the next release, or while the wait for stable keeps the installed build because the release is not confirmed to contain it (exit 4); a pin older than the installed build without `--allow-rollback` (with it, an attended run asks first; `--unattended` and `check` still refuse); an installed version that `hermes --version` does not give; and, right before `hermes update`, a release that appeared during the run (`hermes update` is not run; Hermes is closed and brought back). If the pin is already installed and a newer release is out, the run ends like an up-to-date one (exit 0, "Pinned vX; vY available, not applied"). After the update the installed version is compared with the pin; a Hermes that went newer gives a red Target row and exit 1, and so does an installed version below the pin, with commits past it (`vX+3`, `vX+?`) or unreadable, or a Hermes that stayed on another build ("the pinned release vX is not confirmed"). With `--plain`, with redirected output, and in the log, `check` and a pinned run print a line to gate a script on: `Target: vX OK (...)`, `Target: vX NOT REACHABLE (...)` or `Target: vX ROLLBACK ONLY (...)`, each ending in `, set by --target` or `, set by update.target in safe-update.yaml`. `OK` together with exit code 0 means the pin is installed or a run would install it. A run that stops early may print no such line and a failed re-check adds a second one, so always check the exit code. A value that is not `vN.N.N` is a configuration error (exit 64). A pinned move to another version has only been tested with fakes; see [Supported Hermes versions](compatibility.md#supported-hermes-versions). |
+| `channel` | `"follow"` | `"follow"` (Hermes' own channel for this install), `"stable"` or `"main"`. [Details](#channel) |
+| `older_release` | `"wait"` | Stable channel, and the latest release is not newer than your build: `"wait"` stays on your build, `"ask"` asks before moving back. [Details](#older_release) |
+| `target` | `""` | Pin the run to one Hermes release tag, for example `"v1.0.7"`. `""` means no pin. `--target` beats it for one run. [Details](#target) |
 
 `--channel follow|stable|main` on `run` and `check` overrides the key for one
 run. `--allow-rollback` on `run`, `repair` and `check` sets `older_release: ask`
@@ -193,7 +210,7 @@ If the checkout is *newer* than the selected release, updating would move it
 release"); Hermes v0.21.6 and v0.21.7 call such a release "available", so Safe
 Update also asks git whether the release commit is an ancestor of the
 checkout. With `older_release: wait` (the default) Safe Update does not stop and
-does not ask: it waits for stable, as the `older_release` row above says. With
+does not ask: it waits for stable, as [`older_release`](#older_release) says. With
 `older_release: ask` Safe Update stops before closing anything: an attended run asks
 for an explicit `Y` that names both versions (`--yes` does not skip this
 question; any other key or a timeout stops with exit 4), and `--unattended`
@@ -204,6 +221,55 @@ out and the run asks (unattended: stops) the same way.
 If `update.channel` is `stable` or `main`, Safe Update keeps using it whatever
 Hermes is set to, including after `channel set`; the command says so. To
 follow Hermes again, set `follow` or remove the line.
+
+### `channel`
+
+- `"follow"`: use the channel Hermes resolves for this install: its per-install record (Settings, About, or `hermes update --set-channel`), else `stable` for a checkout of the official GitHub repo and `main` for a fork or mirror origin. When that is `main` the run is exactly as before channels existed (`hermes update --yes --keep-stash --branch main`); for `stable` the run passes no channel flag and Hermes' own `--check` says whether a release is waiting.
+- `"stable"`: always update to the latest release (`--channel stable`); a Hermes without release channels (older than v0.21.6) stops in the pre-flight, exit 4, before anything is closed.
+- `"main"`: always the tip of main (`--branch main`), whatever Hermes' channel is; works on every Hermes version.
+
+Any other value is a configuration error (exit 64) that names the line.
+
+### `older_release`
+
+What a run on the stable channel does when the latest release is not newer than your build.
+
+- `"wait"`: Safe Update never moves Hermes back. A release that is an ancestor of your build, diverged from it, or that git and GitHub cannot prove to contain it (a shallow clone, the release commit not in the checkout and GitHub unable to compare it, an unknown installed commit) ends the run like an up-to-date one: exit 0, "Waiting for stable: ...", nothing changed, nothing asked, no repair offer, also with `--unattended` and `check`. A release that contains your build is updated to as usual.
+
+  While it waits, `repair`, `--force` and finishing an unfinished update are refused (exit 4, nothing changed) because each would run `hermes update` for the stable channel, which moves Hermes back with no question; the message names `--channel main` for one run and says that this also updates Hermes to the newest main commits.
+- `"ask"`: the older behaviour: an attended run asks for an explicit `Y` that names both versions, `--unattended` and `check` stop (exit 4).
+
+`--allow-rollback` on `run`, `repair` and `check` is `"ask"` for one run.
+
+A pinned run (`target`) whose pin is not installed does not wait like that: it ends with `Target: vX NOT REACHABLE` and exit 4.
+
+Applies to the stable channel only (`update.channel: stable`, `--channel stable`, or `follow` resolving to stable); main never waits. Any other value is a configuration error (exit 64).
+
+### `target`
+
+Pin the run to one Hermes release tag, written `vMAJOR.MINOR.PATCH` (for example `"v1.0.7"`). `""` means no pin. `--target vX.Y.Z` on `run`, `repair` and `check` beats the key for one run.
+
+Hermes' own `hermes update` cannot install a chosen tag (a release channel always installs its newest release), so a pinned run goes on only when the release Hermes would install **is** the pin; it never goes newer.
+
+Stops, all before anything is closed unless noted:
+
+- an unknown or unpublished tag;
+- a newer release than the pin is out and the pin is not installed (exit 4);
+- the main channel, which has no releases, or a preview channel;
+- a pin that is not installed while Hermes waits for the next release, or while the wait for stable keeps the installed build because the release is not confirmed to contain it (exit 4);
+- a pin older than the installed build without `--allow-rollback` (with it, an attended run asks first; `--unattended` and `check` still refuse);
+- an installed version that `hermes --version` does not give;
+- and, right before `hermes update`, a release that appeared during the run (`hermes update` is not run; Hermes is closed and brought back).
+
+If the pin is already installed and a newer release is out, the run ends like an up-to-date one (exit 0, "Pinned vX; vY available, not applied").
+
+After the update the installed version is compared with the pin; a Hermes that went newer gives a red Target row and exit 1, and so does an installed version below the pin, with commits past it (`vX+3`, `vX+?`) or unreadable, or a Hermes that stayed on another build ("the pinned release vX is not confirmed").
+
+With `--plain`, with redirected output, and in the log, `check` and a pinned run print a line to gate a script on: `Target: vX OK (...)`, `Target: vX NOT REACHABLE (...)` or `Target: vX ROLLBACK ONLY (...)`, each ending in `, set by --target` or `, set by update.target in safe-update.yaml`. `OK` together with exit code 0 means the pin is installed or a run would install it. A run that stops early may print no such line and a failed re-check adds a second one, so always check the exit code.
+
+A value that is not `vN.N.N` is a configuration error (exit 64).
+
+A pinned move to another version has only been tested with fakes; see [Supported Hermes versions](compatibility.md#supported-hermes-versions).
 
 ## github
 
@@ -216,7 +282,7 @@ are needed for public data. Hermes itself finds a token separately
 
 | Key | Default | Meaning |
 |---|---|---|
-| `token_file` | `""` | Path of a file that holds only a GitHub token. Used when neither the `GITHUB_TOKEN` nor the `GH_TOKEN` environment variable is set; the order is `GITHUB_TOKEN`, `GH_TOKEN`, then this file. `~`, `$VAR` and `%VAR%` are expanded; a relative path is relative to `safe-update.yaml`. The file is read once per run: spaces and line breaks around the token are trimmed. A file that is missing, unreadable, empty, larger than 4096 bytes or that holds spaces or control characters inside is ignored with a log note and the run goes on without a token. If other users of the PC can read the file, the log warns once; restrict it to your own account. A token that GitHub rejects (HTTP 401) gives one warning and is dropped for the rest of the run. There is no key for the token itself: an inline `github.token` is an unknown key (exit 64). |
+| `token_file` | `""` | Path of a file that holds only a GitHub token. Used when neither `GITHUB_TOKEN` nor `GH_TOKEN` is set. [Details](#token_file) |
 
 What is logged: the source (`token: env GITHUB_TOKEN`, `token: env GH_TOKEN`,
 `token: file <path>` or `token: none`) and, for a failed call, the HTTP status
@@ -235,6 +301,18 @@ hour. If so it exits with "No update was applied": nothing changed, and Safe
 Update reports it.
 Tested with fakes only.
 
+### `token_file`
+
+Path of a file that holds only a GitHub token. Used when neither the `GITHUB_TOKEN` nor the `GH_TOKEN` environment variable is set; the order is `GITHUB_TOKEN`, `GH_TOKEN`, then this file.
+
+`~`, `$VAR` and `%VAR%` are expanded; a relative path is relative to `safe-update.yaml`. The file is read once per run: spaces and line breaks around the token are trimmed.
+
+A file that is missing, unreadable, empty, larger than 4096 bytes or that holds spaces or control characters inside is ignored with a log note and the run goes on without a token. If other users of the PC can read the file, the log warns once; restrict it to your own account.
+
+A token that GitHub rejects (HTTP 401) gives one warning and is dropped for the rest of the run.
+
+There is no key for the token itself: an inline `github.token` is an unknown key (exit 64).
+
 ## preflight
 
 Checks that run before Hermes is closed. A stop ends the run with exit 4 and
@@ -247,8 +325,8 @@ check unavailable"; the access walk finds nothing).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `acl_check` | `"stop"` | Safe Update opens each entry of Hermes' `tools\` folder (and one level below) with your own account, plus a few other folders the update writes to. An entry you cannot open was left behind by an elevated install or update (owner Administrators, no usable permission for your account); the next update would fail on it with `[WinError 5]`. `"stop"`: end the run when an entry under `tools\` cannot be opened for reading, and print the two commands that give it back for each of the first 5 entries (`takeown /f "<entry>" /r /d y`, then `icacls "<entry>" /reset /t /c /q`; run them in an administrator terminal; on a non-English Windows replace `y` with that language's yes letter, `j` on German). The stop message also names the way past it: `preflight.acl_check: "warn"` in `safe-update.yaml` (the update is then expected to fail on those entries). An entry that is refused is opened a second time after about 400 ms (once for all of them), and only a refusal that repeats counts, because Windows also refuses a file for a moment while it is being deleted or scanned. If the walk hits its limit (400 opens or 2 seconds), it says "ACL check stopped early after N opens; deeper entries were not looked at". `"warn"`: print the same and go on. `"off"`: skip. Entries outside `tools\` that cannot be opened, and entries you can read but not change, are always only a warning. The test is a real open, never a guess from owner or permission entries, and it is shallow: damage deep inside `node_modules` is not seen. |
-| `arm64_toolchain` | `"warn"` | Only when Hermes' managed Python is the `win32-arm64` one (the folder name under `tools\`; Safe Update does not look at its own build), an update is coming, and Python dependencies are expected to be rebuilt (or Safe Update cannot tell). Hermes then needs the Visual Studio ARM64 C++ tools and `clang.exe`, and starts the Visual Studio Build Tools installer (several GB, an administrator prompt) when either is missing, after Hermes was closed. Safe Update repeats Hermes' own lookups (`clang.exe` on `PATH`, in `Program Files\LLVM\bin` and in the Visual Studio LLVM folders, and `vswhere`). `"warn"`: say so and go on. `"stop"`: end the run before anything is closed. `"off"`: skip. If the lookup itself fails, nothing is reported. Safe Update installs nothing. |
+| `acl_check` | `"stop"` | Windows: tests whether your account can open the entries of Hermes' `tools\` folder. `"stop"`, `"warn"` or `"off"`. [Details](#acl_check) |
+| `arm64_toolchain` | `"warn"` | ARM64 Windows only: what to do when the C++ tools Hermes needs for a rebuild are missing. `"warn"`, `"stop"` or `"off"`. [Details](#arm64_toolchain) |
 
 Two more stops need no setting:
 
@@ -268,6 +346,34 @@ Two more stops need no setting:
   opened, that also stops (`hermes update` would refuse too). If the probe
   cannot be asked at all, the run goes on.
 
+### `acl_check`
+
+Safe Update opens each entry of Hermes' `tools\` folder (and one level below) with your own account, plus a few other folders the update writes to. An entry you cannot open was left behind by an elevated install or update (owner Administrators, no usable permission for your account); the next update would fail on it with `[WinError 5]`.
+
+- `"stop"`: end the run when an entry under `tools\` cannot be opened for reading, and print the two commands that give it back for each of the first 5 entries (`takeown /f "<entry>" /r /d y`, then `icacls "<entry>" /reset /t /c /q`; run them in an administrator terminal; on a non-English Windows replace `y` with that language's yes letter, `j` on German). The stop message also names the way past it: `preflight.acl_check: "warn"` in `safe-update.yaml` (the update is then expected to fail on those entries).
+
+  An entry that is refused is opened a second time after about 400 ms (once for all of them), and only a refusal that repeats counts, because Windows also refuses a file for a moment while it is being deleted or scanned. If the walk hits its limit (400 opens or 2 seconds), it says "ACL check stopped early after N opens; deeper entries were not looked at".
+- `"warn"`: print the same and go on.
+- `"off"`: skip.
+
+Entries outside `tools\` that cannot be opened, and entries you can read but not change, are always only a warning.
+
+The test is a real open, never a guess from owner or permission entries, and it is shallow: damage deep inside `node_modules` is not seen.
+
+### `arm64_toolchain`
+
+Only when Hermes' managed Python is the `win32-arm64` one (the folder name under `tools\`; Safe Update does not look at its own build), an update is coming, and Python dependencies are expected to be rebuilt (or Safe Update cannot tell).
+
+Hermes then needs the Visual Studio ARM64 C++ tools and `clang.exe`, and starts the Visual Studio Build Tools installer (several GB, an administrator prompt) when either is missing, after Hermes was closed.
+
+Safe Update repeats Hermes' own lookups (`clang.exe` on `PATH`, in `Program Files\LLVM\bin` and in the Visual Studio LLVM folders, and `vswhere`).
+
+- `"warn"`: say so and go on.
+- `"stop"`: end the run before anything is closed.
+- `"off"`: skip.
+
+If the lookup itself fails, nothing is reported. Safe Update installs nothing.
+
 ## extras
 
 The parts of a Hermes install that do not depend on the Hermes version:
@@ -281,9 +387,9 @@ and Node pins live in the checkout and are never updated here.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `plugins` | `"ask"` | Catalog and git plugins with an update (`hermes plugins check-updates --json`). Plugins you copied in by hand have no source and are never touched. `"ask"`: list them and, on an attended run (a console, not `--unattended` or `--yes`, not inside a Hermes chat, not `check`, and this run's Hermes verified or a clean "up to date"), ask for each plugin (y/N, default no; the memory provider is named, e.g. `Update holographic (your memory provider) 46b6f90 -> ff558dd? [y/N]`, and goes last). Only Y updates; any other key, the timeout (`tunables.confirm_timeout_s`) and Ctrl+C skip that plugin. A plugin is updated through `hermes plugins update <name>` (never `--force`; Hermes' security scan still applies and, with no terminal, refuses a caution result or a plugin that adds dependencies or capabilities: the row then says to run it in a terminal). Hermes' own plugin update is all-or-nothing (it stages and builds the new version and publishes only on success) and never evicts a plugin, so Safe Update writes **no file** around it: it checks the exit code, that the plugin is still enabled and that `memory.provider` is unchanged, and a problem is a WARN row naming the plugin and the command to run. The update step keeps its own time budget (15 min per plugin) and is not cut by Ctrl+C; its timeout stops the whole `hermes` process tree. **The plugin guard:** the eviction of the 22 Oct happens inside `hermes update` (and its follow-ups and repairs), where Hermes' dependency rebuild switches a plugin off and clears `memory.provider`. Safe Update reads `plugins.enabled`, `plugins.disabled` and `memory.provider` in the pre-flight (before anything is closed) and again after any run that ran `hermes update`. A plugin that was already disabled before the run, or a provider you changed before it, is not an eviction. If Hermes switched a plugin off or cleared or changed the provider, the card says so (`Plugins  Hermes switched off holographic during the update (memory provider cleared)`), Hermes' own reason line goes to the log, and an attended run on a verified Hermes asks once (Y only) to put it back with Hermes' own commands: `hermes plugins enable <name>` (it re-admits the plugin through the dependency manager and fails atomically if the environment still cannot build it; that stays a WARN with the reason), then `hermes config set memory.provider <old>` only if the enable worked and the provider was cleared from that plugin. `--unattended`, `--yes`, `check` and `"report"` only report and print the commands. Safe Update never edits `config.yaml`. `"report"`: list only. `"off"`: do not look (the guard is off too). |
+| `plugins` | `"ask"` | Catalog and git plugins with an update: `"ask"` asks for each one, `"report"` lists only, `"off"` does not look. [Details](#plugins) |
 | `skills` | `"ask"` | Hub-installed skills with an update (`hermes skills check`), applied with `hermes skills update` after a Y (skills you edited are kept by Hermes; `--force` is never passed). Same modes as `plugins`. |
-| `tools` | `"report"` | Faults `hermes pm doctor` finds in the bundled tools, shown as one row (the advice is on screen and in the log, naming `hermes pm install <name>` only for the fault classes that command fixes: not installed, outdated, failed verification). A digest mismatch (`realized bytes do not match recorded digest`) usually means stray files in the tool's folder; Hermes records a digest, not a file list, so Safe Update cannot name the files. In `check` only, `hermes pm update --check` is run as well and the newer tool versions are listed (it needs the network and takes about a minute, and may hit GitHub errors). The row says the versions are pinned by your Hermes release (its own lock file) and update when a Hermes release raises its pins: nothing to do. Listing only: `hermes pm update` rewrites core files and is never run. `"report"` or `"off"`. |
+| `tools` | `"report"` | Faults `hermes pm doctor` finds in the bundled tools, as one row. `"report"` or `"off"`. Never updates a tool. [Details](#tools) |
 | `stale_days` | `14` | On a release channel (stable): a row `Stale stable` when the latest stable release is older than this many days, or when commits whose subject contains `CVE-<digit>`, `GHSA-` or `security` (case-insensitive, whole word start) are on main since the release. The release date and the subjects are read with git only: the local mirror's `main` when there is one, else the checkout's `origin/main` as of its last fetch; nothing is fetched. The row names the one-time way out, `hermes-safe-update --channel main` (updates Hermes to the newest main commits; afterwards the hold waits until stable passes it). Nothing happens by itself. `0` turns the row off. |
 
 The extras stage never changes the exit code; a plugin that Hermes switched
@@ -330,6 +436,35 @@ relaunch and the cleanup, so the time Hermes is closed is not stretched by
 probes or a question. The plugin guard's question comes first, right after the
 cleanup. Plugin settings of other Hermes profiles are not looked at (only the
 home Safe Update found).
+
+### `plugins`
+
+Catalog and git plugins with an update (`hermes plugins check-updates --json`). Plugins you copied in by hand have no source and are never touched.
+
+`"ask"`: list them and, on an attended run (a console, not `--unattended` or `--yes`, not inside a Hermes chat, not `check`, and this run's Hermes verified or a clean "up to date"), ask for each plugin (y/N, default no; the memory provider is named, e.g. `Update holographic (your memory provider) 46b6f90 -> ff558dd? [y/N]`, and goes last). Only Y updates; any other key, the timeout (`tunables.confirm_timeout_s`) and Ctrl+C skip that plugin.
+
+A plugin is updated through `hermes plugins update <name>` (never `--force`; Hermes' security scan still applies and, with no terminal, refuses a caution result or a plugin that adds dependencies or capabilities: the row then says to run it in a terminal). Hermes' own plugin update is all-or-nothing (it stages and builds the new version and publishes only on success) and never evicts a plugin, so Safe Update writes **no file** around it: it checks the exit code, that the plugin is still enabled and that `memory.provider` is unchanged, and a problem is a WARN row naming the plugin and the command to run.
+
+The update step keeps its own time budget (15 min per plugin) and is not cut by Ctrl+C; its timeout stops the whole `hermes` process tree.
+
+**The plugin guard:** a plugin eviction happens inside `hermes update` (and its follow-ups and repairs), where Hermes' dependency rebuild switches a plugin off and clears `memory.provider`. Safe Update reads `plugins.enabled`, `plugins.disabled` and `memory.provider` in the pre-flight (before anything is closed) and again after any run that ran `hermes update`. A plugin that was already disabled before the run, or a provider you changed before it, is not an eviction.
+
+If Hermes switched a plugin off or cleared or changed the provider, the card says so (`Plugins  Hermes switched off holographic during the update (memory provider cleared)`), Hermes' own reason line goes to the log, and an attended run on a verified Hermes asks once (Y only) to put it back with Hermes' own commands: `hermes plugins enable <name>` (it re-admits the plugin through the dependency manager and fails atomically if the environment still cannot build it; that stays a WARN with the reason), then `hermes config set memory.provider <old>` only if the enable worked and the provider was cleared from that plugin.
+
+`--unattended`, `--yes`, `check` and `"report"` only report and print the commands. Safe Update never edits `config.yaml`.
+
+- `"report"`: list only.
+- `"off"`: do not look (the guard is off too).
+
+### `tools`
+
+Faults `hermes pm doctor` finds in the bundled tools, shown as one row (the advice is on screen and in the log, naming `hermes pm install <name>` only for the fault classes that command fixes: not installed, outdated, failed verification).
+
+A digest mismatch (`realized bytes do not match recorded digest`) usually means stray files in the tool's folder; Hermes records a digest, not a file list, so Safe Update cannot name the files.
+
+In `check` only, `hermes pm update --check` is run as well and the newer tool versions are listed (it needs the network and takes about a minute, and may hit GitHub errors). The row says the versions are pinned by your Hermes release (its own lock file) and update when a Hermes release raises its pins: nothing to do.
+
+Listing only: `hermes pm update` rewrites core files and is never run. `"report"` or `"off"`.
 
 ## statedb
 

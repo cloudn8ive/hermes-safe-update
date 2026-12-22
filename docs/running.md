@@ -8,6 +8,7 @@ was cut off. The same run stage by stage: [how-it-works.md](how-it-works.md).
 **On this page**
 
 - [On the screen](#on-the-screen)
+  - [Demo](#demo)
 - [What a run does](#what-a-run-does)
   - [Pre-flight stops, in short](#pre-flight-stops-in-short)
 - [An update that did not finish, and repair](#an-update-that-did-not-finish-and-repair)
@@ -24,15 +25,6 @@ was cut off. The same run stage by stage: [how-it-works.md](how-it-works.md).
 5. The footer: progress, elapsed time, what is happening now, and the five stages.
 
 The program's own output from its end-to-end tests; names and versions are made up.
-
-A 77-second narrated walk through a full update:
-
-https://github.com/user-attachments/assets/d2798695-e279-455a-ae3e-eb5af340a5ae
-
-The same video is in the repository as [`docs/demo.mp4`](demo.mp4). It replays
-the program's own recorded screen output from its end-to-end
-tests, sped up: nothing was installed or closed, and every name, path and
-session id in it is made up.
 
 The first line of every run, `--check` included, names the tool and its
 version: `Hermes Safe Update · v0.1.2` (`Hermes Update Check · v0.1.2` for
@@ -51,6 +43,17 @@ ends it, exit 0), and, when you configured an `offline` hook or a session
 database can be compacted, `M` for [maintenance only](maintenance.md#maintenance-without-an-update-maintain).
 That offer is never made with `--unattended`, `--yes`,
 `--force` or `--check`, or when output or keyboard is redirected.
+
+### Demo
+
+A 77-second narrated walk through a full update. GitHub starts videos muted: click the speaker icon for sound.
+
+https://github.com/user-attachments/assets/d2798695-e279-455a-ae3e-eb5af340a5ae
+
+The same video is in the repository as [`docs/demo.mp4`](demo.mp4). It replays
+the program's own recorded screen output from its end-to-end
+tests, sped up: nothing was installed or closed, and every name, path and
+session id in it is made up.
 
 ## What a run does
 

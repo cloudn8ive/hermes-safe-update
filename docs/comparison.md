@@ -1,6 +1,62 @@
 # `hermes update` (Hermes v1.0.8) compared with hermes-safe-update 0.10.0
 
-This is the full comparison behind the short table in the [README](../README.md#how-it-differs-from-hermes-update).
+<sub>[README](../README.md) · [Install](install.md) · [What a run does](running.md) · [Channels and pinning](channels.md) · [Maintenance and hooks](maintenance.md) · [Plugins, skills, tools](extras.md) · [Desktop settings](settings-migration.md) · [Configuration](configuration.md) · [Platforms and limits](compatibility.md) · [Exit codes and FAQ](troubleshooting.md) · **Comparison**</sub>
+
+The short version comes first, then the full table with its sources.
+
+"README" and "SU README" in the full table and its sources mean the README of
+0.10.0. Most of its sections now live in the other pages of this folder.
+
+**On this page**
+
+- [Short version](#short-version)
+- [The full comparison](#the-full-comparison)
+- [Table](#table)
+- [What has run for real](#what-has-run-for-real)
+- [Where Hermes v1.0.8 already matches (or covers) Safe Update](#where-hermes-v108-already-matches-or-covers-safe-update)
+- [Rows marked UNVERIFIED](#rows-marked-unverified)
+
+## Short version
+
+Hermes column: Hermes Agent v1.0.8, read on 2026-12-21. Safe Update column:
+this version (0.10.0), as the code and docs here describe it. The full 34-row
+table, with sources and the rows that could not be verified, is [below](#table).
+
+| Capability | `hermes update` (v1.0.8) | hermes-safe-update |
+|---|---|---|
+| Busy sessions | Drains gateway-owned sessions without interrupting live work on a timer; its own wait is bounded, and `--force` stops gateways at once. Does not wait for sessions no gateway owns. | When a Hermes process is running, waits while any profile's `state.db` shows an open session active in the last 3 minutes (gives up after 30 minutes, then exit 3, nothing changed). An unreadable database counts as busy. |
+| Desktop app | The CLI update does not close it. On Windows it refuses while the desktop backend holds the Python environment. | Asks the app to close, waits 30 seconds, then force-closes. Reopens it afterwards. |
+| Session database over 1 GiB | The quick snapshot skips any file over 1 GiB; a full backup (`--backup`) includes it. | Shows the sizes of databases over 1 GiB, keeps its own verified copy of each (`statedb.backup`, needs 10 GB free); with `offline` hooks it copies every session database first. Offers Hermes' `sessions optimize-storage`. |
+| Administrator terminal (Windows) | Not refused; repairs the home folder permissions afterwards. | Refuses (exit 4) unless `--allow-elevated`. Also stops on `tools\` entries your account cannot open. |
+| Free disk | Checked in the Windows ZIP fallback; no general check found on the git path (not fully verified). | Stops below 5 GB free (`tunables.min_free_gb`). |
+| Pin to a release | No `--target`. A release channel installs the newest release. | `update.target` / `--target`: proceeds only if Hermes would install exactly the pin, never newer. Cannot install an older tag. |
+| Checkout newer than the stable release | Without a chosen channel it only moves forward. With stable chosen explicitly it moves back without asking. | Default `update.older_release: wait`: stays on your build (exit 0). `ask` asks first; unattended never moves back. |
+| Gateway after the update | Compares each live gateway's code with the checkout, prints a stale one, exit 0. | Also restarts that one gateway once and checks again; a gateway still on old code ends the run with exit 1. Starts a gateway that was up before and is down. |
+| Code rollback | Automatic when validation fails (`git reset --hard`); downgrade guard. | None. Going back is by hand. |
+| Unfinished update | Finishes the owed steps on the next `hermes` launch or `hermes update`. | Detects it from Hermes' records, its own log and a marker; finishes it once when unattended; `repair` command. |
+| Plugins | Applies catalog updates automatically (default); switches off plugins that no longer fit and retries. | Asks per plugin, leaves `--ref`-pinned plugins alone, compares plugin settings before and after, offers `hermes plugins enable`. |
+| Desktop settings moved by an update | No address-to-address copy. Shared preferences (theme, sidebar, keybinds) live in a machine-level file, so they do not depend on the address; per-window state (last route, scroll, drafts) stays per address. | Backs up and copies the per-window keys to the address the app uses now; `revert-settings`. |
+| Hooks and maintenance | No update-lifecycle hooks (Hermes' plugin and shell hooks exist, but none fire around `hermes update`). | `pre-close`, `offline`, `post-update`, `post-relaunch` hooks; `maintain` runs the offline hooks without an update. |
+| GitHub token | `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token`, then anonymous. | `GITHUB_TOKEN`, `GH_TOKEN`, then `github.token_file`. It does not run `gh auth token`. |
+| Network retry | A real update retries channel-archive reads and package downloads (up to 4 attempts). The stable release lookup and `--check` make one attempt. | Retries the pre-flight `hermes update --check` once after 20 seconds on a GitHub timeout or connect error, on a release channel only. It is the only retry on that path. |
+| Exit codes | 0, 1, 2 (refused install), 130. | 0 ok, 1 needs attention, 2 launcher not found, 3 cancelled before any change, 4 pre-flight stop, 5 not a source checkout, 6 settings command refused, 64 usage; with a summary card (see [Exit codes](troubleshooting.md#exit-codes)). |
+
+Hermes does better on code rollback, multi-agent fleets (`--plan`, per-agent
+receipts) and on supporting more install types.
+
+> [!NOTE]
+> What has run for real: the interactive flow on Windows 10 amd64 (many updates),
+> one scheduled unattended update, one pinned `repair` and one release check
+> recovered by the retry.
+
+Tested with fakes only: a pinned move to another
+version, the token file, the retry of the second check in a pinned run,
+`offline` hooks, `maintain`, the repair offer (`R`), finishing an unfinished
+update, and everything on macOS and Linux. The table
+[What has run for real](#what-has-run-for-real) lists each
+feature.
+
+## The full comparison
 
 **What was compared, and when**
 
@@ -34,7 +90,7 @@ Legend: **Hermes** = Hermes already does this itself. **SU adds** = Safe Update 
 | 18 | Plugin switched off by an update | Yes. A plugin that no longer fits is moved from `plugins.enabled` to `plugins.disabled`, `⚠ Disabled plugin ...` printed, recorded in the receipt and `plugins.disabled_by_update`; retried on later updates; `memory.provider` kept; `hermes doctor` reports [A21] | Reads plugin settings before and after; warns in the card and WARN log; attended run offers `hermes plugins enable <name>` (and `config set memory.provider`); unattended only reports (README "Plugins") | **Hermes** (disable + retry); SU adds a before/after check and an offer to re-enable |
 | 19 | Skill updates | Bundled skills synced during update (copied/updated/removed/moved report). Hub skills: `hermes skills update` [A22] | `extras.skills` (`ask`): lists hub skills with updates, asks, applies `hermes skills update` (README) | **Hermes**; SU relies |
 | 20 | Edited-skill merges | A user-modified bundled skill is kept as is ("user-modified (kept)"), not merged; `hermes skills list-modified` to diff/reset [A22] | Ships an example `post-update` hook `examples/hooks/bundled-skill-merge` to keep edited bundled skills up to date (README "Hooks"); it is an example you configure, not a built-in step | **SU adds** (optional example) |
-| 21 | Tool (pm) checks | PM provisions tools and the Python environment during the update; `hermes pm doctor` and `hermes pm status` are separate commands; docs recommend them after an update [A23] | Runs `hermes pm doctor` in its extras step and reports faults, naming a fix only where Hermes has a command; `check` lists newer tool versions with a per-tool pin marking (NEW: "pinned by Hermes <ver>" / "not pinned" / "not at Hermes' pin", read from `pm/lock.json`). Never updates tools (README "Tools") | **SU relies** (reports Hermes' own diagnostics) |
+| 21 | Tool (pm) checks | PM provisions tools and the Python environment during the update; `hermes pm doctor` and `hermes pm status` are separate commands; docs recommend them after an update [A23] | Runs `hermes pm doctor` in its extras step and reports faults, naming a fix only where Hermes has a command; `check` lists newer tool versions with a per-tool pin marking (NEW: "pinned by Hermes \<ver>" / "not pinned" / "not at Hermes' pin", read from `pm/lock.json`). Never updates tools (README "Tools") | **SU relies** (reports Hermes' own diagnostics) |
 | 22 | GitHub rate limits / token | Yes. Credential ladder for its own GitHub API calls: `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token`, then anonymous; a 401 drops to anonymous; explains 403/429 [A24] | Its own API calls use `GITHUB_TOKEN`, `GH_TOKEN`, then `github.token_file` (NEW). A `token_file` token is also passed to `hermes update --check` as `GITHUB_TOKEN` (that command only, not `hermes update`). Logs source and HTTP status, never the token (README "GitHub token") | **Hermes** for its own lookups; **SU adds** the token file and its own calls |
 | 23 | Network retry | A real `hermes update` retries channel-archive reads (R2 channel records) and PM downloads with a bounded backoff (up to 4 attempts, transient errors only). The stable release lookup (release pointer, GitHub release API) and `hermes update --check` make one attempt; git fetches have a hard timeout and report failure [A25] | On a release channel (stable, or follow resolving to one), a pre-flight `hermes update --check` that fails with a GitHub timeout/connect error is retried once after 20 s (NEW); other failures and the main-branch check are not retried (README "Pre-flight release check retried once") | **SU adds** a retry for the stable/release `--check` that Hermes does not make; it is the only retry on that path |
 | 24 | Unattended / scheduled use | `--yes` (no prompts), `--no-gateway-restart` (inside a gateway cgroup), `--list-venv-holders` for scripted Windows retry; `/update` from chat; cron-friendly [A26] | `--unattended` (never asks; still waits for idle sessions, exit 3 if still busy; finishes an unfinished update once); `--no-elevate`, `--plain`; one real scheduled Windows run reported; macOS/Linux untested (README FAQ "Can I schedule it?") | **Both** |
@@ -121,3 +177,7 @@ Paths are relative to the Hermes v1.0.8 checkout root (`<hermes home>/hermes-age
 - **A29** `updating.md:477-489` (`--check`, `--plan`); `hermes_cli/subcommands/update.py:18-26`. SU README Quick start.
 - **A30** `apps/docs/content/en/getting-started/platform-support.md` (Docker/Nix/Termux rows); `updating.md:11-23, 618` (install-type table, Windows ZIP fallback). SU README "Platforms", "Supported installs".
 - **A31** `updating.md:207` (`/update` from chat survives the pause); `hermes_cli/update_cmd_windows.py:380-398` (refuses to tree-kill its own ancestry). SU README "Quick start" (exit 4 from inside a Hermes chat).
+
+---
+
+Previous: [Exit codes and FAQ](troubleshooting.md)

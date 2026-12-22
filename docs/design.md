@@ -34,7 +34,7 @@ configuration (`safe-update.yaml`) or a hook. The code is generic.
 | Managed source checkout (`%LOCALAPPDATA%\hermes\hermes-agent`, `~/.hermes/hermes-agent`) | `<home>/hermes-agent/.git` + launcher | updates it |
 | macOS `Hermes.app` (DMG/ZIP) without a checkout | `/Applications/Hermes.app`, `~/Applications/Hermes.app` | steps aside: "use Check for Updates in the app"; exit 5 |
 | Windows MSIX desktop without a checkout | MSIX package install location | steps aside: "updates come from the App Installer feed"; exit 5 |
-| Anything else without a checkout (AppImage, deb, rpm, other layouts; these are not detected by name) | no `<home>/hermes-agent/.git` and no hint above matched | steps aside: "no Hermes source checkout found at <folder>; update it the way it was installed, or set `paths.checkout`"; exit 5 |
+| Anything else without a checkout (AppImage, deb, rpm, other layouts; these are not detected by name) | no `<home>/hermes-agent/.git` and no hint above matched | steps aside: "no Hermes source checkout found at \<folder>; update it the way it was installed, or set `paths.checkout`"; exit 5 |
 | Docker | `/.dockerenv`, container cgroup | steps aside: "pull the new image"; exit 5 |
 | Nix | `/nix/store` launcher | steps aside: "update through Nix"; exit 5 |
 
@@ -46,7 +46,7 @@ checkout that also has a packaged app installed is still a checkout
 
 | OS / arch | Release binary | Status |
 |---|---|---|
-| windows/amd64 (Windows 10) | yes | unit-tested; one real unattended update (started by a scheduled task) ran and verified on Windows 10 22H2 amd64, and the Start-menu and Ctrl+K launches were tried. The settings migration was run in a sandbox on a copy of a real desktop settings store and in an automated test on synthetic data, both with the real Electron. On the real update the settings step failed, because that Hermes range removed renderer-server.ts; this was fixed afterwards (file:// detection, backup when detection fails) and covered by unit tests and a read-only dry run, but no real settings migration has been run since the fix |
+| windows/amd64 (Windows 10) | yes | unit-tested; one real unattended update (started by a scheduled task) ran and verified on Windows 10 22H2 amd64, and the Start-menu and Ctrl+K launches were tried. The settings migration was run in a sandbox on a copy of a real desktop settings store and in an automated test on synthetic data, both with the real Electron. On the real update the settings step failed, because that Hermes range removed renderer-server.ts; this was fixed afterwards (file:// detection, backup when detection fails) and covered by unit tests and a read-only dry run, and one real settings migration (`http://127.0.0.1` to `file://`) has run since the fix; see compatibility.md |
 | windows/amd64 (Windows 11) | yes | expected to work; not yet tested |
 | windows/arm64 | yes | builds; not run on arm64 hardware |
 | darwin/arm64, darwin/amd64 | yes | **untested**: cross-compiled and vetted; unit tests run in CI on macOS on pushes to `main` and on pull requests; no real Hermes update has been run on a Mac |
@@ -261,7 +261,7 @@ moved file again when it was not read at judgement time and puts back
 anything that is not dead or cannot be read; `Release` retries sharing
 violations and clears the debt of a lock it cannot delete; a claim deletes
 leftover `<lock>.*.tmp` and `<lock>.dead.*` files older than an hour. A `check` only says so. Hermes'
-own launchers do not read the lock; an external watchdog should (README, "The
+own launchers do not read the lock; an external watchdog should (maintenance.md, "The
 run lock"), and `holdersNow` after every hook is the check for what gets
 through.
 

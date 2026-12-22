@@ -1,5 +1,7 @@
 # Configuration
 
+<sub>[README](../README.md) · [Install](install.md) · [What a run does](running.md) · [Channels and pinning](channels.md) · [Maintenance and hooks](maintenance.md) · [Plugins, skills, tools](extras.md) · [Desktop settings](settings-migration.md) · **Configuration** · [Platforms and limits](compatibility.md) · [Exit codes and FAQ](troubleshooting.md) · [Comparison](comparison.md)</sub>
+
 hermes-safe-update works without any configuration. To change something,
 copy [`safe-update.example.yaml`](../safe-update.example.yaml) to
 
@@ -29,6 +31,28 @@ Order of precedence, lowest to highest: built-in defaults, `safe-update.yaml`,
 `safe-update.json` sits next to the YAML file and holds facts about this
 machine (the mirror location, "never offer the mirror"). The tool writes it.
 Do not copy it between machines.
+
+<details>
+<summary><b>On this page</b> (16 sections)</summary>
+
+- [paths](#paths)
+- [tunables](#tunables)
+- [theme](#theme)
+- [mirror](#mirror)
+- [settings](#settings)
+- [desktop](#desktop)
+- [update](#update)
+- [github](#github)
+- [preflight](#preflight)
+- [extras](#extras)
+- [statedb](#statedb)
+- [hooks](#hooks)
+  - [`when: offline`](#when-offline)
+  - [`maintain`: offline hooks without an update](#maintain-offline-hooks-without-an-update)
+  - [Another hook example](#another-hook-example)
+- [logging](#logging)
+
+</details>
 
 ## paths
 
@@ -85,7 +109,7 @@ Cosmetic only; nothing in the update depends on it.
 
 ## mirror
 
-See "Local mirror" in the README.
+See [Local mirror](extras.md#local-mirror-optional).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -148,7 +172,7 @@ shows Hermes' channel, this setting and what the next run will do.
 |---|---|---|
 | `channel` | `"follow"` | `"follow"`: use the channel Hermes resolves for this install: its per-install record (Settings, About, or `hermes update --set-channel`), else `stable` for a checkout of the official GitHub repo and `main` for a fork or mirror origin. When that is `main` the run is exactly as before channels existed (`hermes update --yes --keep-stash --branch main`); for `stable` the run passes no channel flag and Hermes' own `--check` says whether a release is waiting. `"stable"`: always update to the latest release (`--channel stable`); a Hermes without release channels (older than v0.21.6) stops in the pre-flight, exit 4, before anything is closed. `"main"`: always the tip of main (`--branch main`), whatever Hermes' channel is; works on every Hermes version. Any other value is a configuration error (exit 64) that names the line. |
 | `older_release` | `"wait"` | What a run on the stable channel does when the latest release is not newer than your build. `"wait"`: Safe Update never moves Hermes back. A release that is an ancestor of your build, diverged from it, or that git and GitHub cannot prove to contain it (a shallow clone, the release commit not in the checkout and GitHub unable to compare it, an unknown installed commit) ends the run like an up-to-date one: exit 0, "Waiting for stable: ...", nothing changed, nothing asked, no repair offer, also with `--unattended` and `check`. A release that contains your build is updated to as usual. While it waits, `repair`, `--force` and finishing an unfinished update are refused (exit 4, nothing changed) because each would run `hermes update` for the stable channel, which moves Hermes back with no question; the message names `--channel main` for one run and says that this also updates Hermes to the newest main commits. `"ask"`: the older behaviour: an attended run asks for an explicit `Y` that names both versions, `--unattended` and `check` stop (exit 4). `--allow-rollback` on `run`, `repair` and `check` is `"ask"` for one run. A pinned run (`target`) whose pin is not installed does not wait like that: it ends with `Target: vX NOT REACHABLE` and exit 4. Applies to the stable channel only (`update.channel: stable`, `--channel stable`, or `follow` resolving to stable); main never waits. Any other value is a configuration error (exit 64). |
-| `target` | `""` | Pin the run to one Hermes release tag, written `vMAJOR.MINOR.PATCH` (for example `"v1.0.7"`). `""` means no pin. `--target vX.Y.Z` on `run`, `repair` and `check` beats the key for one run. Hermes' own `hermes update` cannot install a chosen tag (a release channel always installs its newest release), so a pinned run goes on only when the release Hermes would install **is** the pin; it never goes newer. Stops, all before anything is closed unless noted: an unknown or unpublished tag; a newer release than the pin is out and the pin is not installed (exit 4); the main channel, which has no releases, or a preview channel; a pin that is not installed while Hermes waits for the next release, or while the wait for stable keeps the installed build because the release is not confirmed to contain it (exit 4); a pin older than the installed build without `--allow-rollback` (with it, an attended run asks first; `--unattended` and `check` still refuse); an installed version that `hermes --version` does not give; and, right before `hermes update`, a release that appeared during the run (`hermes update` is not run; Hermes is closed and brought back). If the pin is already installed and a newer release is out, the run ends like an up-to-date one (exit 0, "Pinned vX; vY available, not applied"). After the update the installed version is compared with the pin; a Hermes that went newer gives a red Target row and exit 1, and so does an installed version below the pin, with commits past it (`vX+3`, `vX+?`) or unreadable, or a Hermes that stayed on another build ("the pinned release vX is not confirmed"). With `--plain`, with redirected output, and in the log, `check` and a pinned run print a line to gate a script on: `Target: vX OK (...)`, `Target: vX NOT REACHABLE (...)` or `Target: vX ROLLBACK ONLY (...)`, each ending in `, set by --target` or `, set by update.target in safe-update.yaml`. `OK` together with exit code 0 means the pin is installed or a run would install it. A run that stops early may print no such line and a failed re-check adds a second one, so always check the exit code. A value that is not `vN.N.N` is a configuration error (exit 64). A pinned move to another version has only been tested with fakes; see [Supported Hermes versions](../README.md#supported-hermes-versions). |
+| `target` | `""` | Pin the run to one Hermes release tag, written `vMAJOR.MINOR.PATCH` (for example `"v1.0.7"`). `""` means no pin. `--target vX.Y.Z` on `run`, `repair` and `check` beats the key for one run. Hermes' own `hermes update` cannot install a chosen tag (a release channel always installs its newest release), so a pinned run goes on only when the release Hermes would install **is** the pin; it never goes newer. Stops, all before anything is closed unless noted: an unknown or unpublished tag; a newer release than the pin is out and the pin is not installed (exit 4); the main channel, which has no releases, or a preview channel; a pin that is not installed while Hermes waits for the next release, or while the wait for stable keeps the installed build because the release is not confirmed to contain it (exit 4); a pin older than the installed build without `--allow-rollback` (with it, an attended run asks first; `--unattended` and `check` still refuse); an installed version that `hermes --version` does not give; and, right before `hermes update`, a release that appeared during the run (`hermes update` is not run; Hermes is closed and brought back). If the pin is already installed and a newer release is out, the run ends like an up-to-date one (exit 0, "Pinned vX; vY available, not applied"). After the update the installed version is compared with the pin; a Hermes that went newer gives a red Target row and exit 1, and so does an installed version below the pin, with commits past it (`vX+3`, `vX+?`) or unreadable, or a Hermes that stayed on another build ("the pinned release vX is not confirmed"). With `--plain`, with redirected output, and in the log, `check` and a pinned run print a line to gate a script on: `Target: vX OK (...)`, `Target: vX NOT REACHABLE (...)` or `Target: vX ROLLBACK ONLY (...)`, each ending in `, set by --target` or `, set by update.target in safe-update.yaml`. `OK` together with exit code 0 means the pin is installed or a run would install it. A run that stops early may print no such line and a failed re-check adds a second one, so always check the exit code. A value that is not `vN.N.N` is a configuration error (exit 64). A pinned move to another version has only been tested with fakes; see [Supported Hermes versions](compatibility.md#supported-hermes-versions). |
 
 `--channel follow|stable|main` on `run` and `check` overrides the key for one
 run. `--allow-rollback` on `run`, `repair` and `check` sets `older_release: ask`
@@ -436,7 +460,8 @@ updated with no copy of it. Safe Update does three things about it:
 
 ## hooks
 
-A hook runs your own command at a fixed point of a run.
+A hook runs your own command at a fixed point of a run
+([picture of the four points](maintenance.md#hooks)).
 
 | Field | Meaning |
 |---|---|
@@ -617,7 +642,7 @@ it (exit 4): run `repair` first. It holds Safe Update's own run lock
 (`.hermes-safe-update-run`, not Hermes' update marker): a second Safe Update
 run stops, a `maintain` that was killed is cleaned up by the next run (gateway
 and desktop app put back), and an external watchdog that restarts the gateway
-should skip while the lock's pid is alive (see the README, "The run lock"). `--unattended`
+should skip while the lock's pid is alive (see [The run lock](maintenance.md#the-run-lock)). `--unattended`
 and `--yes` skip the question; `--force`, `--channel` and `--allow-rollback`
 do not apply. Exit 1 when a hook failed, timed out or was skipped, a
 compaction you asked for did not run, or the gateway did not come back;
@@ -677,3 +702,7 @@ commands you trust.
 The log is `<hermes home>/logs/safe-update.log`. Your home folder is written
 as `~` and the local app-data folder as `%LOCALAPPDATA%`. Session titles and
 ids and the mirror folder are never written to it.
+
+---
+
+Previous: [Desktop settings](settings-migration.md) · Next: [Platforms and limits](compatibility.md)

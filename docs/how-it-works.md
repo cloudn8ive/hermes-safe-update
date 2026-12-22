@@ -119,8 +119,8 @@ and the 10-minute question names the unfinished update. `--unattended` and
 `--yes` finish it once; a run that asks nobody and may not retry ends with a
 card "The last update did not finish, and it was not retried" (exit 1, with a WARN line in the log). When
 Hermes is up to date and nothing is unfinished, an interactive run offers `R` to
-repair. Details: the README section "An update that did not finish, and
-repair", and design.md 3.2.
+repair. Details: [An update that did not finish, and
+repair](running.md#an-update-that-did-not-finish-and-repair), and design.md 3.2.
 
 ## Nothing changes before the point of no return
 
@@ -165,12 +165,19 @@ A run is a success only when:
    gateway was running before the update), and
 2. Hermes' desktop-build check passes with no output.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/flow-verify-dark.png">
+  <img src="img/flow-verify-light.png" width="720" alt="How the result is decided. If a gateway ran before the update, it must be on the new code within 2 minutes. If it is not, it is restarted once, or started if it is down (not if Hermes stopped it on purpose), and looked at again. Then Hermes' own check of the desktop build runs. If hermes update ended with exit 0 and both checks are good, the result is OK, exit 0. Anything else is RESULT PROBLEM, exit 1.">
+</picture>
+
+Two known harmless exit-1 cases of `hermes update` still count as OK; see below.
+
 ### When `hermes update` holds the build
 
 Hermes can hold on its own at apply time (v0.22.7, v0.23.0): when the channel's
 release predates the gateway runtime your sessions use, it prints "This build is
-newer than the <channel> release ...: ... nothing to update to yet" and "Holding
-at this build until a newer <channel> release ships", finishes its "already up
+newer than the \<channel> release ...: ... nothing to update to yet" and "Holding
+at this build until a newer \<channel> release ships", finishes its "already up
 to date" steps on the same code, and exits 0. If that wording is in the output,
 the exit code is 0 and HEAD did not move, the run is reported as "Hermes did not
 update: it held this build (...)": no Version row, a `Hermes held` row, exit 0
@@ -381,7 +388,7 @@ Under the Hermes home unless noted:
 | `hermes-agent/.git/config` | Hermes/git | read-only: whether `origin` is the official GitHub repository (Hermes' default channel) |
 | the desktop `Local Storage` folder | Hermes | read for plans; written only by the verified swap |
 
-Dependency cleanup (stage 10, Windows only, verified updates only) **deletes**
+Dependency cleanup (stage 11, Windows only, verified updates only) **deletes**
 old dependency generations under the Hermes home. Locked files are renamed
 into `cache/safe-update-trash` instead. `mirror setup` clones the Hermes
 repository (a full download) into the mirror folder and creates a Hermes cron

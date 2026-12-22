@@ -1,6 +1,88 @@
 # Desktop settings migration
 
+<sub>[README](../README.md) · [Install](install.md) · [What a run does](running.md) · [Channels and pinning](channels.md) · [Maintenance and hooks](maintenance.md) · [Plugins, skills, tools](extras.md) · **Desktop settings** · [Configuration](configuration.md) · [Platforms and limits](compatibility.md) · [Exit codes and FAQ](troubleshooting.md) · [Comparison](comparison.md)</sub>
+
+<details>
+<summary><b>On this page</b> (13 sections)</summary>
+
+- [Your desktop settings disappeared after updating?](#your-desktop-settings-disappeared-after-updating)
+- [Settings backups](#settings-backups)
+- [The problem](#the-problem)
+- [Commands](#commands)
+- [Which origins](#which-origins)
+- [Merge rules](#merge-rules)
+  - [Not bringing things back](#not-bringing-things-back)
+- [What a migration does](#what-a-migration-does)
+- [Dry-run and report format](#dry-run-and-report-format)
+- [Backups](#backups)
+- [Revert](#revert)
+- [Port fallback](#port-fallback)
+- [Limits](#limits)
+
+</details>
+
+## Your desktop settings disappeared after updating?
+
+(Install the tool first: see [Install](../README.md#install). The command below is part of it.)
+
+For about twelve hours on 2026-10-01 (Hermes `main` commits 587e673e2a to
+03477e9ae2), the desktop app loaded its page from a tiny local web server at
+`http://127.0.0.1:47891` instead of from a local file (`file://`). The desktop
+app keeps its interface preferences (last route, scroll positions, which tool
+panels are open and so on) in the web engine's local storage, and local
+storage is kept separately for each address. On that build the app looked at
+the new address, found nothing there, and started as if freshly installed.
+
+Hermes reverted that change the same day
+([#130852](https://github.com/NousResearch/hermes-agent/pull/130852); the
+report, [#130635](https://github.com/NousResearch/hermes-agent/issues/130635),
+was closed). The app loads from `file://` again and reads back the settings
+saved before that build. Hermes' note on the closed report says that settings
+changed while on that build do not carry over. hermes-safe-update offers a
+workaround for that gap: after every verified update it copies the settings
+from the address the previous build used to the one the app uses now.
+
+> [!TIP]
+> If you
+> never ran such a build, or changed nothing on it, there is nothing to copy and
+> the step is skipped.
+
+If you ran one and your recent settings are gone, close
+the Hermes desktop app and run:
+
+```sh
+hermes-safe-update migrate-settings
+```
+
+It takes a backup first, works on a copy, checks the result, and only then
+swaps it in. To see the plan without changing anything, add `--dry-run`. To
+undo it:
+
+```sh
+hermes-safe-update list-backups
+hermes-safe-update revert-settings
+```
+
+Merge rules and report format: see [Merge rules](#merge-rules) and
+[Dry-run and report format](#dry-run-and-report-format).
+`migrate-settings`, `backup-settings` and `revert-settings` refuse to run
+while the desktop app is open (exit code 6). `list-backups` and
+`migrate-settings --dry-run` do not.
+
+## Settings backups
+
+`backup-settings` makes a backup on demand and `list-backups` lists them.
+Backups live in `<hermes home>\backups\settings-<UTC date-time>\` (macOS and
+Linux: `<hermes home>/backups/settings-<UTC date-time>/`), and the
+newest 3 are kept (`settings.backup_retention`). See also [Backups](#backups) and
+[Revert](#revert).
+
 ## The problem
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/settings-origins-dark.png">
+  <img src="img/settings-origins-light.png" width="720" alt="Three states of the desktop app's storage, which is kept per address. Before: the app reads your settings from file. On the affected builds of 2026-10-01 it read from a new, empty store for 127.0.0.1 port 47891, so it looked new, while your settings stayed untouched under file. After Hermes went back, the app reads file again; your changes from the affected build are left behind in the other store, and migrate-settings copies them across.">
+</picture>
 
 The Hermes desktop app keeps its interface preferences in Chromium's local
 storage. Local storage is keyed by the page's origin (its address). On
@@ -86,7 +168,8 @@ Default key lists (patterns use `*` as the only wildcard):
   `hermes.desktop.sessionSeenCounts`, `hermes.desktop.unreadFinishedSessions`,
   `hermes.desktop.sessionOwnerHints.v1`, `hermes.desktop.toolDisclosure.v1`
 
-A conflict (`old-wins` or `new-wins` on a plain key with different values) is
+A conflict (a key whose values differ on the two sides, whichever rule then
+decides) is
 listed by key name in the report so you can see what changed.
 
 ### Not bringing things back
@@ -132,7 +215,7 @@ Only key names are printed, never values (values can contain session titles
 and paths). A real run prints one line, for example:
 
 ```
-settings: migrated file:// -> http://127.0.0.1:47891 (add 40 | union 3 | old-wins 5 | keep-new 2 | new-wins 0 | same 7 | only-new 4 | 0 conflicts); backup settings-20261001-120000
+settings: migrated file:// -> http://127.0.0.1:47891 (add 40 | union 3 | old-wins 5 | keep-new 2 | new-wins 0 | same 7 | only-new 4 | 10 conflicts); backup settings-20261001-120000
 ```
 
 Other first words: `settings: nothing to migrate (...)`,
@@ -157,7 +240,7 @@ named `settings-*` that have a manifest are counted or removed.
 
 ## Revert
 
-```
+```sh
 hermes-safe-update list-backups
 hermes-safe-update revert-settings --backup settings-20261001-120000
 ```
@@ -189,3 +272,7 @@ guesses wrong, pass `--origin`.
   before changing anything and say so; run them from a terminal inside your
   desktop session. The message is covered by a test; Electron itself was not
   run on a Linux desktop.
+
+---
+
+Previous: [Plugins, skills, tools](extras.md) · Next: [Configuration](configuration.md)

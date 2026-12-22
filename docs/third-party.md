@@ -1,31 +1,37 @@
 # Third-party software
 
+<sub>[README](../README.md) · [Install](install.md) · [What a run does](running.md) · [Channels and pinning](channels.md) · [Maintenance and hooks](maintenance.md) · [Plugins, skills, tools](extras.md) · [Desktop settings](settings-migration.md) · [Configuration](configuration.md) · [Platforms and limits](compatibility.md) · [Exit codes and FAQ](troubleshooting.md) · [Comparison](comparison.md) · **Third-party software**</sub>
+
 The hermes-safe-update binaries are statically linked and contain the Go modules below. Each keeps its own licence; the text of each is reproduced here unmodified, as taken from the module cache at the version shown. hermes-safe-update itself is MIT licensed (see LICENSE). All licences below are compatible with it.
 
-This file should be shipped beside the binaries or attached to each release.
+> [!NOTE]
+> This file should be shipped beside the binaries or attached to each release.
+
+Pick a module to jump to it, then open a file name to read its full text.
+
+## Modules
 
 | Module | Version | SPDX licence | Notes |
 |---|---|---|---|
-| github.com/dustin/go-humanize | v1.1.0 | MIT |  |
-| github.com/google/uuid | v1.6.0 | BSD-3-Clause |  |
-| github.com/mattn/go-isatty | v0.0.24 | MIT | darwin and windows builds only |
-| github.com/ncruces/go-strftime | v1.1.0 | MIT |  |
-| github.com/remyoudompheng/bigfft | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |  |
-| go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | two licences: MIT (files ported from libyaml) and Apache-2.0; see LICENSE and NOTICE |
-| golang.org/x/sys | v0.51.0 | BSD-3-Clause |  |
-| golang.org/x/term | v0.49.0 | BSD-3-Clause |  |
-| modernc.org/libc | v1.80.1 | BSD-3-Clause |  |
-| modernc.org/mathutil | v1.7.1 | BSD-3-Clause |  |
-| modernc.org/memory | v1.12.1 | BSD-3-Clause |  |
-| modernc.org/sqlite | v1.64.0 | BSD-3-Clause (bundles SQLite: public domain) | also bundles public-domain SQLite and other third-party code, see below |
-
----
+| [github.com/dustin/go-humanize](#githubcomdustingo-humanize-v110) | v1.1.0 | MIT |  |
+| [github.com/google/uuid](#githubcomgoogleuuid-v160) | v1.6.0 | BSD-3-Clause |  |
+| [github.com/mattn/go-isatty](#githubcommattngo-isatty-v0024) | v0.0.24 | MIT | darwin and windows builds only |
+| [github.com/ncruces/go-strftime](#githubcomncrucesgo-strftime-v110) | v1.1.0 | MIT |  |
+| [github.com/remyoudompheng/bigfft](#githubcomremyoudomphengbigfft-v000-20230129092748-24d4a6f8daec) | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |  |
+| [go.yaml.in/yaml/v3](#goyamlinyamlv3-v306) | v3.0.6 | MIT AND Apache-2.0 | two licences: MIT (files ported from libyaml) and Apache-2.0; see LICENSE and NOTICE |
+| [golang.org/x/sys](#golangorgxsys-v0510) | v0.51.0 | BSD-3-Clause |  |
+| [golang.org/x/term](#golangorgxterm-v0490) | v0.49.0 | BSD-3-Clause |  |
+| [modernc.org/libc](#moderncorglibc-v1801) | v1.80.1 | BSD-3-Clause |  |
+| [modernc.org/mathutil](#moderncorgmathutil-v171) | v1.7.1 | BSD-3-Clause |  |
+| [modernc.org/memory](#moderncorgmemory-v1121) | v1.12.1 | BSD-3-Clause |  |
+| [modernc.org/sqlite](#moderncorgsqlite-v1640) | v1.64.0 | BSD-3-Clause (bundles SQLite: public domain) | also bundles public-domain SQLite and other third-party code, see below |
 
 ## github.com/dustin/go-humanize v1.1.0
 
-SPDX: MIT
+Licence (SPDX): **MIT**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2005-2008  Dustin Sallings <dustin@spy.net>
@@ -51,14 +57,14 @@ SOFTWARE.
 <http://www.opensource.org/licenses/mit-license.php>
 ~~~~
 
-
----
+</details>
 
 ## github.com/google/uuid v1.6.0
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2009,2014 Google Inc. All rights reserved.
@@ -90,14 +96,14 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-
----
+</details>
 
 ## github.com/mattn/go-isatty v0.0.24
 
-SPDX: MIT
+Licence (SPDX): **MIT**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) Yasuhiro MATSUMOTO <mattn.jp@gmail.com>
@@ -111,14 +117,14 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-
----
+</details>
 
 ## github.com/ncruces/go-strftime v1.1.0
 
-SPDX: MIT
+Licence (SPDX): **MIT**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 MIT License
@@ -144,14 +150,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-
----
+</details>
 
 ## github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2012 The Go Authors. All rights reserved.
@@ -183,14 +189,14 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-
----
+</details>
 
 ## go.yaml.in/yaml/v3 v3.0.6
 
-SPDX: MIT AND Apache-2.0
+Licence (SPDX): **MIT AND Apache-2.0**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 This project is covered by two different licenses: MIT and Apache.
@@ -244,7 +250,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-### NOTICE
+</details>
+
+<details>
+<summary>NOTICE</summary>
 
 ~~~~text
 Copyright 2011-2016 Canonical Ltd.
@@ -262,14 +271,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ~~~~
 
-
----
+</details>
 
 ## golang.org/x/sys v0.51.0
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright 2009 The Go Authors.
@@ -301,7 +310,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### PATENTS
+</details>
+
+<details>
+<summary>PATENTS</summary>
 
 ~~~~text
 Additional IP Rights Grant (Patents)
@@ -328,14 +340,14 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ~~~~
 
-
----
+</details>
 
 ## golang.org/x/term v0.49.0
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright 2009 The Go Authors.
@@ -367,7 +379,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### PATENTS
+</details>
+
+<details>
+<summary>PATENTS</summary>
 
 ~~~~text
 Additional IP Rights Grant (Patents)
@@ -394,14 +409,14 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ~~~~
 
-
----
+</details>
 
 ## modernc.org/libc v1.80.1
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2017 The Libc Authors. All rights reserved.
@@ -433,7 +448,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### AUTHORS
+</details>
+
+<details>
+<summary>AUTHORS</summary>
 
 ~~~~text
 # This file lists authors for copyright purposes.  This file is distinct from
@@ -462,7 +480,10 @@ Scot C Bontrager <scot@indievisible.org>
 Steffen Butzer <steffen(dot)butzer@outlook.com>
 ~~~~
 
-### LICENSE-3RD-PARTY.md
+</details>
+
+<details>
+<summary>LICENSE-3RD-PARTY.md</summary>
 
 ~~~~text
 # Third-Party Software Notices
@@ -772,14 +793,14 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-
----
+</details>
 
 ## modernc.org/mathutil v1.7.1
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2014 The mathutil Authors. All rights reserved.
@@ -811,7 +832,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### AUTHORS
+</details>
+
+<details>
+<summary>AUTHORS</summary>
 
 ~~~~text
 # This file lists authors for copyright purposes.  This file is distinct from
@@ -829,14 +853,14 @@ Edward Betts <edward@4angle.com>
 Jan Mercl <0xjnml@gmail.com>
 ~~~~
 
-
----
+</details>
 
 ## modernc.org/memory v1.12.1
 
-SPDX: BSD-3-Clause
+Licence (SPDX): **BSD-3-Clause**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2017 The Memory Authors. All rights reserved.
@@ -868,7 +892,10 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### AUTHORS
+</details>
+
+<details>
+<summary>AUTHORS</summary>
 
 ~~~~text
 # This file lists authors for copyright purposes.  This file is distinct from
@@ -888,7 +915,10 @@ Scot C Bontrager <scot@indievisible.org>
 Steffen Butzer <steffen(dot)butzer@outlook.com>
 ~~~~
 
-### LICENSE-GO
+</details>
+
+<details>
+<summary>LICENSE-GO</summary>
 
 ~~~~text
 Copyright (c) 2009 The Go Authors. All rights reserved.
@@ -920,13 +950,19 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### LICENSE-LOGO
+</details>
+
+<details>
+<summary>LICENSE-LOGO</summary>
 
 ~~~~text
 https://commons.wikimedia.org/wiki/File:Memory_infra_logo.png
 ~~~~
 
-### LICENSE-MMAP-GO
+</details>
+
+<details>
+<summary>LICENSE-MMAP-GO</summary>
 
 ~~~~text
 Copyright (c) 2011, Evan Shaw <edsrzf@gmail.com>
@@ -955,14 +991,14 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-
----
+</details>
 
 ## modernc.org/sqlite v1.64.0
 
-SPDX: BSD-3-Clause (bundles SQLite: public domain)
+Licence (SPDX): **BSD-3-Clause (bundles SQLite: public domain)**
 
-### LICENSE
+<details>
+<summary>LICENSE</summary>
 
 ~~~~text
 Copyright (c) 2017 The Sqlite Authors. All rights reserved.
@@ -993,7 +1029,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ~~~~
 
-### AUTHORS
+</details>
+
+<details>
+<summary>AUTHORS</summary>
 
 ~~~~text
 # This file lists authors for copyright purposes.  This file is distinct from
@@ -1040,7 +1079,10 @@ Zhenghao Zhang zhangzhenghao@hotmail.com
 不插电 <r27153733@gmail.com>
 ~~~~
 
-### LICENSE-SQLITE
+</details>
+
+<details>
+<summary>LICENSE-SQLITE</summary>
 
 ~~~~text
 SQLite Is Public Domain
@@ -1070,7 +1112,10 @@ public domain dedications on file. So the SQLite code base is clean and is
 uncontaminated with licensed code from other projects.
 ~~~~
 
-### LICENSE-SQLITE_VEC
+</details>
+
+<details>
+<summary>LICENSE-SQLITE_VEC</summary>
 
 ~~~~text
 MIT License
@@ -1096,7 +1141,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-### LICENSE-3RD-PARTY.md
+</details>
+
+<details>
+<summary>LICENSE-3RD-PARTY.md</summary>
 
 ~~~~text
 # Third-Party Licenses
@@ -2714,3 +2762,5 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 ~~~~
+
+</details>

@@ -113,7 +113,7 @@ func TestKillTreeRefusesOwnProcessAndAncestors(t *testing.T) {
 	}
 }
 
-// The reviewer's reproduction: execx.Stream times out on a child whose
+// execx.Stream times out on a child whose
 // grandchild holds the output pipe. With KillTree wired as the cancel, the
 // grandchild must be gone too (hermes update's python/git/npm children).
 func TestStreamTimeoutWithKillTreeStopsGrandchild(t *testing.T) {

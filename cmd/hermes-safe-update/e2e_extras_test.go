@@ -31,6 +31,7 @@ func (w *e2eWorld) extrasWorld() {
 	w.xConfig = xConfig0
 	w.xAnswers = map[string]execx.Result{
 		"plugins check-updates --json": {Output: xPlugins},
+		"plugins list --json":          {Output: `[{"name": "memory-demo", "status": "enabled", "version": "1", "description": "", "source": "user", "removed": null}]`},
 		"skills check":                 {Output: xSkillsUpd},
 		"pm doctor":                    {Code: 1, Output: "✓ node 1.2.3\n✗ git: realized bytes do not match recorded digest\n"},
 		"pm update --check":            {Code: 1, Output: "node 1.2.3 → 1.3.0\ngit 2.53.0+3 → 2.56.0+4\n"},
@@ -46,6 +47,11 @@ func (w *e2eWorld) extrasWorld() {
 	// Hermes' install record of a catalog plugin at its reviewed pin (the shape of v0.22.7 and v0.23.0)
 	writeFile(w.t, filepath.Join(w.home, "plugins", ".install-metadata.json"), `{"memory-demo": {"pinned": true, "revision": "0123456789abcdef0123456789abcdef01234567", "source": "https://example.invalid/memory-demo", "catalog": {"name": "memory-demo", "pin": "0123456789abcdef0123456789abcdef01234567", "repo": "https://example.invalid/memory-demo", "sha": "0123456789abcdef0123456789abcdef01234567", "tier": "community"}}}`)
 	w.yaml += "extras:\n  plugins: ask\n  skills: ask\n  tools: report\n  stale_days: 0\n"
+	// Hermes' tool pins: node is pinned at the installed version, git is not in the lock
+	if err := os.MkdirAll(filepath.Join(w.checkout, "pm"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	writeFile(w.t, filepath.Join(w.checkout, "pm", "lock.json"), `{"schema": 1, "packages": {"node": {"version": "1.2.3", "artifacts": {}}}}`)
 }
 
 func TestE2EExtrasCheckListsAndChangesNothing(t *testing.T) {
@@ -59,7 +65,8 @@ func TestE2EExtrasCheckListsAndChangesNothing(t *testing.T) {
 		w.wantCode(apperr.OK)
 		w.wantScreen("Update available. Hermes was not touched.",
 			"1 update: memory-demo", "check only", "1 update: demo-skill",
-			"git: files changed since install", "2 newer: node 1.2.3", "listed only")
+			"git: files changed since install", "2 newer; pinned by Hermes 0.21.5 (they update with a Hermes release): node 1.2.3",
+			"not pinned (can be updated now): git 2.53.0+3")
 		w.nothingChanged(before)
 		if w.ranH("plugins", "update") || w.ranH("skills", "update") {
 			t.Error("check updated a plugin or a skill")

@@ -177,7 +177,7 @@ func TestUpdateSkills(t *testing.T) {
 		want string
 	}{
 		{"updated", execx.Result{Output: "Updating: demo-skill\nUpdated 1 skill(s).\n"}, true, "updated"},
-		{"kept edits", execx.Result{Output: "Skipping: x\n1 skill(s) kept your local edits: x.\n"}, true, "kept"},
+		{"kept edits", execx.Result{Output: "Skipping: x\n1 skill(s) kept your local edits: x.\n"}, true, "not updated"},
 		{"failed", execx.Result{Code: 1, Output: "Not updated: demo-skill (see the messages above).\n"}, false, "Not updated"},
 		{"not updated at rc 0", execx.Result{Output: "Not updated: demo-skill\n"}, false, "Not updated"},
 		{"timeout", execx.Result{Code: execx.CodeTimeout, TimedOut: true, Output: "timed out"}, false, "timed out"},
@@ -289,4 +289,13 @@ func TestCheckStale(t *testing.T) {
 			t.Error("a canary tag is not a release")
 		}
 	})
+}
+
+func TestUpdateSkillsNamesTheSkillsHermesSkipped(t *testing.T) {
+	f := &execx.Fake{}
+	f.On(argv("skills", "update"), execx.Result{Output: "Skipping: reddit-reading \u2014 you have local edits (update would overwrite them).\r\n1 skill(s) kept your local edits: reddit-reading.\r\nOverwrite with: hermes skills update <name> --force\r\n"})
+	o := newSvc(f).UpdateSkills(context.Background())
+	if !o.OK || len(o.Kept) != 1 || o.Kept[0] != "reddit-reading" || strings.Contains(o.Detail, "updated;") {
+		t.Errorf("outcome = %+v", o)
+	}
 }

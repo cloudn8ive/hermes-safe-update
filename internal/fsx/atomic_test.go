@@ -68,3 +68,29 @@ func TestRenameRetriesOnlySharingErrors(t *testing.T) {
 		t.Errorf("want %d attempts then error, got calls=%d err=%v", renameAttempts, calls, err)
 	}
 }
+
+func TestRetryRetriesOnlySharingErrors(t *testing.T) {
+	calls := 0
+	r := renamer{
+		sleep:     func(time.Duration) {},
+		retryable: func(err error) bool { var e syscall.Errno; return errors.As(err, &e) && (e == 5 || e == 32) },
+	}
+	err := r.retryOp(func() error {
+		calls++
+		if calls < 3 {
+			return &os.PathError{Op: "remove", Err: syscall.Errno(32)}
+		}
+		return nil
+	})
+	if err != nil || calls != 3 {
+		t.Errorf("calls=%d err=%v: a sharing violation was not retried to success", calls, err)
+	}
+	calls = 0
+	if err := r.retryOp(func() error { calls++; return errors.New("boom") }); err == nil || calls != 1 {
+		t.Errorf("a plain error was retried: calls=%d err=%v", calls, err)
+	}
+	calls = 0
+	if err := r.retryOp(func() error { calls++; return syscall.Errno(5) }); err == nil || calls != renameAttempts {
+		t.Errorf("want %d attempts then the error, got calls=%d err=%v", renameAttempts, calls, err)
+	}
+}

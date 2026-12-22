@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/apperr"
+	"github.com/cloudn8ive/hermes-safe-update/internal/config"
 )
 
 // options are the parsed command line. Owner after T1: I1b (other tasks
 // request flag changes through their handoff).
 type options struct {
-	command string // run | repair | check | migrate-settings | backup-settings | revert-settings | list-backups | mirror setup|refresh|status | channel | channel set | version | help
+	command string // run | repair | maintain | check | migrate-settings | backup-settings | revert-settings | list-backups | mirror setup|refresh|status | channel | channel set | version | help
 
 	// global
 	configPath     string
@@ -32,6 +33,7 @@ type options struct {
 	allowElev  bool   // run, check: go on although this process is elevated
 	channel    string // run, check: follow | stable | main (beats update.channel)
 	allowRoll  bool   // run, repair, check: update.older_release: ask for this run
+	target     string // run, repair, check: pin this run to one release tag (beats update.target)
 
 	// subcommand flags
 	dryRun     bool   // migrate-settings
@@ -46,7 +48,7 @@ type options struct {
 }
 
 var subcommands = map[string]bool{
-	"run": true, "repair": true, "check": true, "migrate-settings": true, "backup-settings": true,
+	"run": true, "repair": true, "maintain": true, "check": true, "migrate-settings": true, "backup-settings": true,
 	"revert-settings": true, "list-backups": true, "mirror": true, "channel": true, "version": true, "help": true,
 }
 
@@ -77,6 +79,7 @@ func newFlagSet(o *options) *flag.FlagSet {
 	fs.BoolVar(&o.allowElev, "allow-elevated", false, "")
 	fs.StringVar(&o.channel, "channel", "", "")
 	fs.BoolVar(&o.allowRoll, "allow-rollback", false, "")
+	fs.StringVar(&o.target, "target", "", "")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "")
 	fs.StringVar(&o.origin, "origin", "", "")
 	fs.StringVar(&o.backupID, "backup", "", "")
@@ -157,11 +160,20 @@ func parseArgs(args []string) (options, error) {
 	if o.set["channel"] && o.command != "run" && o.command != "check" && o.command != "repair" {
 		return o, usageError("--channel applies to run, repair and check only, not %s", o.command)
 	}
-	if o.set["allow-elevated"] && o.command != "run" && o.command != "check" && o.command != "repair" {
-		return o, usageError("--allow-elevated applies to run, repair and check only, not %s", o.command)
+	if o.set["allow-elevated"] && o.command != "run" && o.command != "check" && o.command != "repair" && o.command != "maintain" {
+		return o, usageError("--allow-elevated applies to run, repair, maintain and check only, not %s", o.command)
+	}
+	if o.command == "maintain" && o.set["force"] {
+		return o, usageError("--force does not apply to maintain (it never checks for an update, so there is nothing to force)")
 	}
 	if o.set["allow-rollback"] && o.command != "run" && o.command != "check" && o.command != "repair" {
 		return o, usageError("--allow-rollback applies to run, repair and check only, not %s", o.command)
+	}
+	if o.set["target"] && o.command != "run" && o.command != "check" && o.command != "repair" {
+		return o, usageError("--target applies to run, repair and check only, not %s", o.command)
+	}
+	if o.set["target"] && !config.TargetRe.MatchString(o.target) {
+		return o, usageError("--target must be a release tag like v1.0.7 (got %q)", o.target)
 	}
 	if o.set["delay"] && o.delay <= 0 {
 		return o, usageError("--delay must be greater than 0")
@@ -179,7 +191,9 @@ Commands:
                        verify, migrate desktop settings, reopen Hermes. When the
                        last update did not finish, it is finished even with no
                        new commits; when Hermes is up to date, an interactive
-                       run offers R to repair
+                       run offers R to repair, and M for maintenance only
+                       when an offline hook is configured or a session database
+                       can be compacted
   repair               run the update steps again although no new commits are
                        waiting (dependencies, builds, gateway restart), with the
                        usual Y question; the same as pressing R on the
@@ -189,6 +203,22 @@ Commands:
   check                look-only pre-flight: closes and updates nothing, but may
                        fetch commits into the git data, like git fetch (same
                        as --check)
+  maintain             maintenance without an update: wait for idle sessions,
+                       close Hermes, ask about the session-database compaction
+                       (attended, as in an update), run your offline hooks
+                       (hooks: when: offline) with the gateway stopped and
+                       nothing holding state.db, restart the gateway(s) that
+                       ran, reopen Hermes. No update check (works on a current
+                       Hermes and during the stable hold), no hermes update, no
+                       update marker. Works with --unattended (no question;
+                       for a scheduled task). Holds its own run lock (a second
+                       Safe Update run stops until it is done). Does not run
+                       while an unfinished update is waiting (run repair
+                       first). Ends without closing Hermes when there is
+                       nothing to do. Exit 1 when an offline hook failed or
+                       was skipped (a process still held state.db, no verified
+                       copy), a process or a gateway had state.db open while a
+                       hook ran, or the gateway did not come back
   migrate-settings     back up, then migrate desktop settings to the current
                        origin (--dry-run shows the plan, --origin URL overrides)
   backup-settings      back up the desktop settings now
@@ -229,7 +259,7 @@ Flags:
                        with the repair wording)
   --no-elevate         Windows only: never show a UAC prompt (log the admin command
                        instead); no effect on macOS/Linux
-  --allow-elevated     Windows only: run, repair, check: go on although this terminal is
+  --allow-elevated     Windows only: run, repair, maintain, check: go on although this terminal is
                        elevated (administrator). Without it, run stops before
                        closing anything: an elevated update leaves files in
                        Hermes' tools folder that a normal account cannot update
@@ -240,20 +270,36 @@ Flags:
   --allow-rollback     run, repair, check: update.older_release: ask for this run. On
                        the stable channel Safe Update by default stays on a build
                        that is newer than the latest release (it never moves Hermes
-                       back); with this flag it offers the move back, as before
+                       back); with this flag it offers the move back, as before.
+                       With --target / update.target it also allows a pin that is
+                       older than the installed release (asked first; an
+                       unattended run and check still refuse)
+  --target vX.Y.Z      run, repair, check: update to exactly this Hermes release
+                       or change nothing (beats update.target). Never goes
+                       newer; a target older than the install is refused
+                       unless --allow-rollback. With --plain, redirected or in
+                       the log, check and a pinned run print
+                       "Target: vX.Y.Z OK|NOT REACHABLE|ROLLBACK ONLY (...), set by ..."
 
 Exit codes:
   0  done (updated and verified, check finished, or already up to date)
-  1  the update needs attention, or an unexpected error; also a run that asks
+  1  the update needs attention (also: a pinned release not confirmed after
+     the update), or an unexpected error; also a run that asks
      nobody and left an unfinished update alone because an earlier run already
-     tried it or Safe Update's own log could not be read (its card says so)
+     tried it or Safe Update's own log could not be read (its card says so);
+     maintain: an offline hook failed, timed out or was skipped, or the gateway
+     did not come back
   2  no way to run Hermes was found (no hermes launcher, and for run and check
      no managed Python route either)
-  3  cancelled before anything changed (Hermes left running)
-  4  pre-flight stop (another update running or holding the checkout lock,
+  3  cancelled (Ctrl+C, a declined question or no key before the timeout):
+     before anything changed Hermes is left running; after Hermes was closed
+     the run puts everything back first and its card says what may have changed
+  4  pre-flight stop (another update or Safe Update run in progress, or holding
+     the checkout lock; maintain: the last update did not finish,
      low disk, update check failed, running elevated, tools folder entries
      your account cannot open, missing ARM64 build tools when
-     preflight.arm64_toolchain is stop, a run that would roll Hermes back;
+     preflight.arm64_toolchain is stop, a run that would roll Hermes back, a
+     pinned release this run would not install;
      channel set: refused or failed)
   5  not a source-checkout install (packaged app, MSIX, Docker, Nix): use the
      in-app updater or your package manager

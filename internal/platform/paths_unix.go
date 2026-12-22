@@ -2,8 +2,8 @@ package platform
 
 // Shared macOS + Linux path resolution. No build constraint on purpose: it
 // is pure string logic (package "path", never "path/filepath"), so its tests
-// run on every development OS, including Windows. Layout facts come from
-// .work/platforms.md and are UNVERIFIED on real machines.
+// run on every development OS, including Windows. Layout facts here
+// are UNVERIFIED on real machines.
 
 import (
 	"errors"

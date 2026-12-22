@@ -98,6 +98,10 @@ type StateDBFacts struct {
 	// Probe holds, per profile over the limit, the read-only answer to "does
 	// Hermes have compaction work here?" (raw; see verdictOf for the use).
 	Probe map[string]statedb.Compaction
+	// Own marks the profiles whose Probe entry is Hermes' own answer (asked on
+	// a throwaway copy of Safe Update's verified copy), which needs no
+	// version list; the others are the mirrored probe's.
+	Own map[string]bool
 	// Offer is what the question was asked about and the second stage
 	// compacts: the databases over the limit where compaction is not known
 	// to free nothing.
@@ -119,6 +123,12 @@ type CopyResult struct {
 	Size    int64
 	Path    string
 	Note    string // "" = made and verified
+	// AfterClose: made after Hermes was closed and the gateway stopped, so
+	// nothing wrote to the database during or after it. Only such a copy is
+	// the rollback point of the offline hooks; one made before the close
+	// (for Hermes' own check, or for the update) lacks everything written
+	// while the run waited, asked and closed.
+	AfterClose bool
 }
 
 // noBigStateDB is the Skip of the stage: no database over the limit (or no
@@ -133,6 +143,12 @@ func noStateDBCompaction(r *Run) bool { return !r.Facts.SD.Yes }
 
 func (r *Run) sdLimit() int64 { return hermes.SnapshotMaxFileSize }
 
+// storedDataNote says what does make a database with a compact search index
+// smaller: Hermes' prune frees pages inside the file and only its optimize
+// (FTS merge + VACUUM, Hermes closed) gives them back to the disk
+// (hermes_cli/prune_advisor.py). Free pages are not measured here.
+const storedDataNote = "compaction cannot shrink a compact index; to make the file smaller, delete old sessions (hermes sessions prune), then run hermes sessions optimize with Hermes closed"
+
 // probeStateDB lists the databases and the ones over the limit (once).
 func (r *Run) probeStateDB() {
 	if r.StateDB == nil || r.Facts.Install.Home == "" || r.Facts.SD.Probed {
@@ -142,7 +158,7 @@ func (r *Run) probeStateDB() {
 	big := statedb.Over(dbs, r.sdLimit())
 	sort.SliceStable(big, func(i, j int) bool { return big[i].Size > big[j].Size })
 	r.Facts.SD.Probed, r.Facts.SD.All, r.Facts.SD.Big = true, dbs, big
-	r.Facts.SD.Probe = map[string]statedb.Compaction{}
+	r.Facts.SD.Probe, r.Facts.SD.Own = map[string]statedb.Compaction{}, map[string]bool{}
 	for _, d := range big {
 		c := r.StateDB.CompactionWork(context.Background(), d.Path)
 		r.Facts.SD.Probe[d.Profile] = c
@@ -172,14 +188,18 @@ func profileNames(dbs []statedb.DB) string {
 	return strings.Join(p, ", ")
 }
 
-// verdictOf is the probe's answer for one database as the flow uses it. "No
-// work" is trusted only for a Hermes of the line the check was read from
-// (0.23); for another version, or when nothing was probed, it is Unknown, and
-// Unknown is handled as before the probe existed: the compaction is offered.
+// verdictOf is the answer for one database as the flow uses it. Hermes' own
+// answer (Own) is used as it is. The mirrored probe's "no work" is trusted only
+// for a Hermes version the check was read from (see hermes.ProbeVerified); for
+// another version, or when nothing was probed, it is Unknown, and Unknown is
+// handled as before the probe existed: the compaction is offered.
 func (r *Run) verdictOf(d statedb.DB) statedb.Compaction {
 	c, ok := r.Facts.SD.Probe[d.Profile]
 	if !ok {
 		return statedb.Compaction{Verdict: statedb.Unknown, Reason: "not probed"}
+	}
+	if r.Facts.SD.Own[d.Profile] {
+		return c
 	}
 	if c.Verdict == statedb.NoWork && !hermes.ProbeVerified(r.Facts.VersionBefore) {
 		return statedb.Compaction{Verdict: statedb.Unknown, Reason: "this Hermes version is not one the check was read from"}
@@ -239,15 +259,17 @@ func (r *Run) stateDBProbeRow(ctx context.Context) {
 			text += "; Hermes' snapshot skips it (" + why + ")"
 		}
 	case len(offer) == 0:
-		text += " (search index already compact; " + keeps + ")"
+		text += " (search index already compact; " + keeps + "; " + storedDataNote + ")"
 	default:
 		if len(compact) == 0 {
 			text += "; an attended update offers to compact it first"
 		} else {
-			text += "; an attended update offers to compact " + profileNames(offer) + " first (" + profileNames(compact) + ": search index already compact; " + keeps + ")"
+			text += "; an attended update offers to compact " + profileNames(offer) + " first (" + profileNames(compact) + ": search index already compact; " + keeps + "; " + storedDataNote + ")"
 		}
 		if len(unsure) > 0 {
-			text += "; could not tell whether compaction helps for " + profileNames(unsure)
+			// The check (and this row) makes no copy, so the mirrored probe
+			// is all there is; an update asks Hermes' own code on a copy.
+			text += "; whether compaction helps for " + profileNames(unsure) + " is checked with Hermes' own code during the update"
 		}
 	}
 	r.extraRow("state.db", text, ptr(ui.VerdictAttention))
@@ -276,8 +298,16 @@ func (r *Run) compactWhyNot(ctx context.Context, attended bool) string {
 	if r.Runner == nil || r.Facts.Install.Launcher == "" {
 		return "the Hermes launcher is not known, so the command cannot be run"
 	}
-	res, err := r.Runner.Run(ctx, execx.Cmd{Argv: append([]string{r.Facts.Install.Launcher}, hermes.OptimizeStorageHelpArgv()...), Timeout: checkTimeout, Env: utf8Env})
-	if err != nil || !hermes.HasOptimizeStorage(res.Code, res.Output) {
+	if !r.optimizeHelpKnown {
+		// One look per run: the answer does not change, and the CLI start
+		// costs seconds.
+		res, err := r.Runner.Run(ctx, execx.Cmd{Argv: append([]string{r.Facts.Install.Launcher}, hermes.OptimizeStorageHelpArgv()...), Timeout: checkTimeout, Env: utf8Env})
+		if ctx.Err() != nil {
+			return "cancelled" // not remembered
+		}
+		r.optimizeHelpKnown, r.optimizeHelpOK = true, err == nil && hermes.HasOptimizeStorage(res.Code, res.Output)
+	}
+	if !r.optimizeHelpOK {
 		return "this Hermes has no `sessions optimize-storage` command"
 	}
 	return ""
@@ -347,6 +377,18 @@ func stageStateDBPre(ctx context.Context, r *Run) error {
 	r.info("session database(s) over Hermes' 1 GiB snapshot limit: %s", sizeList(big))
 
 	why := r.compactWhyNot(ctx, true)
+	if why == "" && r.backupOn() {
+		// The verified copy comes first: Hermes' own check runs on a throwaway
+		// copy of it, before the question, so the question is asked only
+		// when compaction can help (or when nothing could tell).
+		if err := r.copyStateDBs(ctx, big); err != nil {
+			return err
+		}
+		if err := r.hermesOwnChecks(ctx, big); err != nil {
+			return err
+		}
+	}
+	r.logVerdictSources(big)
 	offer, compact, unsure := r.splitByWork(big)
 	if why == "" && len(offer) == 0 {
 		why = "the search index is already compact, so compaction would free nothing"
@@ -369,18 +411,125 @@ func stageStateDBPre(ctx context.Context, r *Run) error {
 		r.Facts.SD.Declined = !yes
 		if yes {
 			r.Facts.SD.Offer = offer
+			// The copy made before the question served the check. The
+			// compaction gets its own, made after Hermes is closed and the
+			// gateway stopped, so the early one is not counted as this run's.
+			if len(r.Facts.SD.Copies) > 0 {
+				r.Log.Info("state.db: the copy made before the question is replaced by the one after Hermes is closed")
+				r.Facts.SD.Copies = nil
+			}
 		}
 	}
 	if r.Facts.SD.Yes {
 		return nil // copy and compaction follow the closing of Hermes
 	}
+	if r.Mode == ModeMaintain {
+		// No update follows, so no copy "for the update": the question was the
+		// whole point of this stage. (The copy before the offline hooks has its
+		// own place, right after the close and the gateway stop: a copy made
+		// here would be minutes old by then.)
+		if !offlineHooksConfigured(r) {
+			// Declined, or nothing to compact: the run has no work left, and
+			// closing Hermes for nothing would end its chats.
+			r.info("nothing to maintain: no offline hook is configured and the compaction was not asked for")
+			return errNothingToMaintain
+		}
+		return nil
+	}
 	if r.backupOn() {
-		if err := r.copyStateDBs(ctx, big); err != nil {
+		var need []statedb.DB
+		for _, d := range big {
+			if !r.copyTried(d.Profile) {
+				need = append(need, d)
+			}
+		}
+		if err := r.copyStateDBs(ctx, need); err != nil {
 			return err
 		}
 	}
 	r.stateDBRows(big)
 	return nil
+}
+
+// copyTried reports whether a copy of the profile was tried in this run (made
+// or not): a copy that was refused for lack of disk is not asked for twice.
+func (r *Run) copyTried(profile string) bool {
+	for _, c := range r.Facts.SD.Copies {
+		if c.Profile == profile {
+			return true
+		}
+	}
+	return false
+}
+
+// hermesOwnChecks asks Hermes' own fts_optimize_available() about every
+// database that has a verified copy from this run, on a throwaway copy of that
+// copy (never the live database, never the verified copy itself). An answer
+// replaces the mirrored probe's for that profile; no answer leaves the
+// mirrored probe (and its version rule) in charge. The only error is Ctrl+C.
+func (r *Run) hermesOwnChecks(ctx context.Context, big []statedb.DB) error {
+	python := r.Facts.Install.Python
+	if r.ManagedPython != nil {
+		if p := r.ManagedPython(); p != "" {
+			python = p
+		}
+	}
+	for _, d := range big {
+		var path string
+		for _, c := range r.Facts.SD.Copies {
+			if c.Profile == d.Profile && c.Note == "" && c.Path != "" {
+				path = c.Path
+			}
+		}
+		if path == "" {
+			r.Log.Info("state.db: Hermes' own compaction check not run: no verified copy of this database in this run", slog.String("profile", d.Profile))
+			continue
+		}
+		r.info("asking Hermes' own code whether compaction helps for %s (on a throwaway copy of the verified copy)", d.Profile)
+		req := statedb.HermesCheckReq{
+			Run: r.Runner, Python: python, Checkout: r.Facts.Install.Checkout, Home: r.Facts.Install.Home, Source: path,
+			ScratchRoot: filepath.Join(r.Facts.Install.Home, "cache", "scratch"),
+			Free:        func(string) (uint64, error) { return r.Platform.Disk.Free(r.Facts.Install.Home) },
+			MinFree:     r.floorBytes(),
+			KillTree: func(pid int) error {
+				return r.Platform.Procs.KillTree(context.WithoutCancel(ctx), platform.Process{PID: pid})
+			},
+		}
+		res := r.StateDB.HermesCompaction(ctx, req)
+		if ctx.Err() != nil {
+			r.stop("Ctrl+C during Hermes' own compaction check of %s. Nothing was changed; Hermes will be reopened.", d.Profile)
+			return fmt.Errorf("%w: interrupted during the compaction check", apperr.ErrCancelled)
+		}
+		if !res.Answered {
+			r.Log.Info("state.db: Hermes' own compaction check gave no answer; the mirrored probe is used", slog.String("profile", d.Profile), slog.String("reason", res.Reason))
+			continue
+		}
+		v := statedb.NoWork
+		if res.Work {
+			v = statedb.Work
+		}
+		r.Facts.SD.Probe[d.Profile] = statedb.Compaction{Verdict: v, Reason: fmt.Sprintf("Hermes' own fts_optimize_available() on a copy (%s, Hermes %s)", res.API, res.Hermes)}
+		r.Facts.SD.Own[d.Profile] = true
+		r.Log.Info("state.db: Hermes' own compaction check answered", slog.String("profile", d.Profile), slog.Bool("work", res.Work), slog.String("api", res.API),
+			slog.String("hermes", res.Hermes), slog.Int64("took_ms", res.Took.Milliseconds()))
+	}
+	return nil
+}
+
+// logVerdictSources writes, per database, which answer the flow goes by:
+// Hermes' own, the mirrored probe, or none (unknown), with the reason.
+func (r *Run) logVerdictSources(big []statedb.DB) {
+	for _, d := range big {
+		c := r.verdictOf(d)
+		src := "mirrored probe"
+		switch {
+		case r.Facts.SD.Own[d.Profile]:
+			src = "hermes-own"
+		case c.Verdict == statedb.Unknown:
+			src = "unknown"
+		}
+		r.Log.Info("state.db compaction answer", slog.String("profile", d.Profile), slog.String("source", src), slog.String("verdict", c.Verdict.String()), slog.String("reason", c.Reason))
+	}
 }
 
 func probeReasons(r *Run, dbs []statedb.DB) string {
@@ -405,13 +554,13 @@ func (r *Run) askCompaction(ctx context.Context, big, compact, unsure []statedb.
 	if len(unsure) > 0 {
 		extra += fmt.Sprintf("Could not tell whether compaction helps for %s. ", profileNames(unsure))
 	}
-	text := fmt.Sprintf("Compact the session database(s) before updating? %s (over Hermes' 1 GiB snapshot limit, so its own snapshot would skip them). %s"+
-		"After Hermes is closed, Safe Update stops the gateway and runs `hermes sessions optimize-storage` per database; roughly %d min in all (a guess from the size, not measured), then the update goes on. %s"+
-		"Ctrl+C is safe between Hermes' steps, but its last step (VACUUM) is one statement that cannot be interrupted, so stopping can take a while; Hermes resumes the rest next time. "+
-		"Press Y to compact, N to skip (Safe Update copies the database now instead).",
-		sizeList(big), extra, max(1, int(rough.Minutes())), r.compactionPlanText(big))
+	text := r.compactionQuestion(big, extra, rough)
 	r.drainInput()
-	a, err := r.askSpec(ctx, ui.PromptSpec{Text: text + " (skipping in " + ui.CountdownText(compactAskTimeoutS) + ")", Keys: []rune{'y', 'n'}, Timeout: compactAskTimeoutS * time.Second, CountdownLabel: "skipping in", AbortOnCtrlC: true}, text, true)
+	askS := compactAskTimeoutS
+	if r.CompactAskTimeoutS > 0 {
+		askS = r.CompactAskTimeoutS // a test shortens the wait (the prompt's timeout is a real timer)
+	}
+	a, err := r.askSpec(ctx, ui.PromptSpec{Text: text + " (skipping in " + ui.CountdownText(askS) + ")", Keys: []rune{'y', 'n'}, Timeout: time.Duration(askS) * time.Second, CountdownLabel: "skipping in", AbortOnCtrlC: true}, text, true)
 	if a.Abort || ctx.Err() != nil || (err != nil && errors.Is(err, context.Canceled)) {
 		r.stop("cancelled at the compaction question. Nothing was changed; Hermes will be reopened.")
 		return false, fmt.Errorf("%w: cancelled at the database compaction question", apperr.ErrCancelled)
@@ -421,6 +570,28 @@ func (r *Run) askCompaction(ctx context.Context, big, compact, unsure []statedb.
 		return false, nil
 	}
 	return true, nil
+}
+
+// compactionQuestion is the text of the compaction question: an update asks it
+// "before updating" and copies the database itself on N; a maintenance has no
+// update, and on N it changes nothing (or only runs the offline hooks).
+func (r *Run) compactionQuestion(big []statedb.DB, extra string, rough time.Duration) string {
+	what, after, skip := "before updating", "then the update goes on", "N to skip (Safe Update copies the database now instead)"
+	if r.Mode == ModeMaintain {
+		what = "in this maintenance"
+		if offlineHooksConfigured(r) {
+			after = "then your offline hooks run and Hermes reopens"
+			skip = "N to skip (the offline hooks still run, behind a copy made after Hermes is closed)"
+		} else {
+			after = "then Hermes reopens"
+			skip = "N to skip (nothing is changed and Hermes stays open)"
+		}
+	}
+	return fmt.Sprintf("Compact the session database(s) %s? %s (over Hermes' 1 GiB snapshot limit, so its own snapshot would skip them). %s"+
+		"After Hermes is closed, Safe Update stops the gateway and runs `hermes sessions optimize-storage` per database; roughly %d min in all (a guess from the size, not measured), %s. %s"+
+		"Ctrl+C is safe between Hermes' steps, but its last step (VACUUM) is one statement that cannot be interrupted, so stopping can take a while; Hermes resumes the rest next time. "+
+		"Press Y to compact, %s.",
+		what, sizeList(big), extra, max(1, int(rough.Minutes())), after, r.compactionPlanText(big), skip)
 }
 
 // compactionPlanText says, per database and for the free space now, whether
@@ -470,7 +641,7 @@ func stageStateDB(ctx context.Context, r *Run) error {
 	}
 	still := statedb.Over(r.StateDB.Find(r.Facts.Install.Home), r.sdLimit())
 	sort.SliceStable(still, func(i, j int) bool { return still[i].Size > still[j].Size })
-	if r.backupOn() {
+	if r.backupOn() && r.Mode != ModeMaintain {
 		var need []statedb.DB
 		for _, d := range still {
 			if !r.copiedThisRun(d.Profile) {
@@ -481,8 +652,31 @@ func stageStateDB(ctx context.Context, r *Run) error {
 			return err
 		}
 	}
+	if r.Mode == ModeMaintain {
+		// Only the compaction row: the "too big for Hermes' pre-update
+		// snapshot" rows describe an update.
+		r.compactionRow()
+		return nil
+	}
 	r.stateDBRows(still)
 	return nil
+}
+
+// dbQuiet: Hermes is closed and the gateway is verified down (stopped by this
+// run, or not running), so nothing is writing to the databases.
+func (r *Run) dbQuiet() bool { return r.Facts.Closed && r.Facts.GateDown && !r.Facts.GateStopFailed }
+
+// copiedAfterClose reports whether the run holds a verified copy of the
+// profile that was made once the databases were quiet.
+func (r *Run) copiedAfterClose(profile string) bool {
+	for _, group := range [][]CopyResult{r.Facts.SD.Copies, r.Facts.OfflineCopies} {
+		for _, c := range group {
+			if c.Profile == profile && c.Note == "" && c.AfterClose {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *Run) copiedThisRun(profile string) bool {
@@ -497,23 +691,76 @@ func (r *Run) copiedThisRun(profile string) bool {
 // stopGatewayForCompaction stops the gateway (the holder of every database)
 // when one runs. false = the compaction must not run (the stop failed).
 func (r *Run) stopGatewayForCompaction(ctx context.Context) bool {
+	ok, why := r.stopGatewayFor(ctx, "the compaction", "the database compaction", false)
+	if !ok {
+		if ctx.Err() == nil {
+			r.warn("%s; the compaction was skipped", why)
+		}
+		r.Facts.SD.Why = "the gateway could not be stopped"
+	}
+	return ok
+}
+
+// stopGatewayForOffline is the same stop for the offline hooks, but strict:
+// what cannot be verified counts as "not stopped" (see stopGatewayFor), and
+// the caller says why, once. When the compaction already stopped the gateway
+// there is nothing left to stop.
+func (r *Run) stopGatewayForOffline(ctx context.Context) (bool, string) {
+	ok, why := r.stopGatewayFor(ctx, "the offline hooks", "your offline hooks", true)
+	return ok, why
+}
+
+// stopGatewayFor stops the gateway when one runs; what names the stop and
+// reason finishes the Gateway row ("stopped for <reason> and the update,
+// restarted after"). When it returns false, why says why, and the gateway is
+// started again.
+//
+// strict is for a caller that must not go on unless nothing holds the
+// database (the offline hooks; the compaction has Hermes' own refusal as a
+// backstop and keeps the old, lenient rule). Strict: a process list that
+// cannot be read is not "no gateway", and a gateway that gateway_state.json
+// names and that is alive but is not classified as this install's (so Stop
+// would never touch it) is not "stopped".
+func (r *Run) stopGatewayFor(ctx context.Context, what, reason string, strict bool) (bool, string) {
 	if r.Gateway == nil {
-		return true
+		if strict && r.Facts.GatewayBefore {
+			return false, "a gateway ran before, and Safe Update has no way to control it here"
+		}
+		r.Facts.GateDown = r.Facts.GateDown || !r.Facts.GatewayBefore
+		return true, ""
 	}
 	gws, perr := r.procsOf(ctx, hermes.ClassGateway)
-	if perr != nil || len(gws) == 0 {
-		return true
+	if perr != nil {
+		if strict {
+			return false, "the process list could not be read, so it is not known whether the gateway runs"
+		}
+		return true, ""
 	}
-	r.info("stopping the gateway for the compaction")
+	if len(gws) == 0 {
+		if strict {
+			if pid := r.stateGatewayPID(); pid > 0 && hermes.AliveFunc(r.Platform.Procs)(pid) {
+				return false, fmt.Sprintf("a gateway (pid %d) is alive but is not recognised as this install's, so it was not stopped", pid)
+			}
+		}
+		r.Facts.GateDown = true
+		return true, ""
+	}
+	r.info("stopping the gateway for %s", what)
+	r.Facts.GatewaysStopped = max(r.Facts.GatewaysStopped, len(gws))
+	r.lockGateways(r.Facts.GatewaysStopped)
 	if serr := r.Gateway.Stop(ctx); serr != nil {
-		r.warn("the gateway could not be stopped (%v); the compaction was skipped", serr)
 		r.ensureGatewayRunning(ctx)
-		r.Facts.SD.Why = "the gateway could not be stopped"
-		return false
+		r.Facts.GateStopFailed = true
+		return false, fmt.Sprintf("the gateway could not be stopped (%v)", serr)
 	}
 	r.Facts.GateStopped = true
-	r.Facts.GateLine = "stopped for the database compaction and the update, restarted after"
-	return true
+	r.Facts.GateDown = true
+	if r.Mode == ModeMaintain {
+		r.Facts.GateLine = "stopped for " + reason + ", restarted after"
+	} else {
+		r.Facts.GateLine = "stopped for " + reason + " and the update, restarted after"
+	}
+	return true, ""
 }
 
 // compactStateDBs compacts smallest first. A non-nil error is Ctrl+C.
@@ -625,7 +872,7 @@ func (r *Run) compactOne(ctx context.Context, d statedb.DB) (CompactResult, erro
 	switch {
 	case ctx.Err() != nil:
 		res.Note = "stopped by Ctrl+C; nothing was lost, run it again to resume"
-		r.stop("Ctrl+C during the compaction of %s. No data was lost (it resumes next time). The update was not run; Hermes will be reopened.", d.Profile)
+		r.stop("Ctrl+C during the compaction of %s. No data was lost (it resumes next time). %s; Hermes will be reopened.", d.Profile, r.nothingRanText())
 		return res, fmt.Errorf("%w: interrupted during the database compaction", apperr.ErrCancelled)
 	case err != nil:
 		res.Note = "could not be run: " + oneLine(err.Error())
@@ -710,7 +957,7 @@ func (r *Run) copyStateDBs(ctx context.Context, dbs []statedb.DB) error {
 // CopyResult.Note.
 func (r *Run) copyOne(ctx context.Context, d statedb.DB, stamp string) (CopyResult, error) {
 	dir := filepath.Join(r.Facts.Install.Home, "backups", stateDBDir)
-	cr := CopyResult{Profile: d.Profile, Size: d.Size}
+	cr := CopyResult{Profile: d.Profile, Size: d.Size, AfterClose: r.dbQuiet()}
 	to := copyTimeout(d.Size)
 	holds := r.hermesHolds(ctx)
 	r.info("copying %s's state.db (%s) to %s; allowed up to %d min", d.Profile, statedb.FormatSize(d.Size), dir, int(to.Minutes()))
@@ -720,7 +967,7 @@ func (r *Run) copyOne(ctx context.Context, d statedb.DB, stamp string) (CopyResu
 	cancel()
 	switch {
 	case ctx.Err() != nil:
-		r.stop("Ctrl+C during the copy of %s's state.db; the partial copy was removed. The update was not run; Hermes will be reopened.", d.Profile)
+		r.stop("Ctrl+C during the copy of %s's state.db; the partial copy was removed. %s; Hermes will be reopened.", d.Profile, r.nothingRanText())
 		return cr, fmt.Errorf("%w: interrupted during the database copy", apperr.ErrCancelled)
 	case err != nil:
 		cr.Note = "NOT made: " + oneLine(err.Error())
@@ -737,6 +984,35 @@ func (r *Run) copyOne(ctx context.Context, d statedb.DB, stamp string) (CopyResu
 	return cr, nil
 }
 
+// compactionRow is the card row of the compaction results (none: no row).
+func (r *Run) compactionRow() {
+	sd := &r.Facts.SD
+	if len(sd.Compact) == 0 {
+		return
+	}
+	var parts []string
+	var freed int64
+	v := ptr(ui.VerdictGood)
+	for _, c := range sd.Compact {
+		switch {
+		case c.Ran:
+			freed += max(c.Before-c.After, 0)
+			p := fmt.Sprintf("%s %s -> %s", c.Profile, statedb.FormatSize(c.Before), statedb.FormatSize(c.After))
+			if c.NoCopyFirst != "" {
+				p += " (" + noCopyBefore + ": " + c.NoCopyFirst + ")"
+				v = ptr(ui.VerdictAttention)
+			}
+			parts = append(parts, p)
+		default:
+			parts = append(parts, c.Profile+" "+c.Note)
+			if !strings.HasPrefix(c.Note, "already") {
+				v = ptr(ui.VerdictAttention)
+			}
+		}
+	}
+	r.extraRow("db compaction", fmt.Sprintf("%s (%s freed)", strings.Join(parts, "; "), statedb.FormatSize(freed)), v)
+}
+
 // stateDBRows puts the rows of what happened on the end card.
 func (r *Run) stateDBRows(still []statedb.DB) {
 	sd := &r.Facts.SD
@@ -748,29 +1024,7 @@ func (r *Run) stateDBRows(still []statedb.DB) {
 			bad = append(bad, c.Profile+" "+c.Note)
 		}
 	}
-	if len(sd.Compact) > 0 {
-		var parts []string
-		var freed int64
-		v := ptr(ui.VerdictGood)
-		for _, c := range sd.Compact {
-			switch {
-			case c.Ran:
-				freed += max(c.Before-c.After, 0)
-				p := fmt.Sprintf("%s %s -> %s", c.Profile, statedb.FormatSize(c.Before), statedb.FormatSize(c.After))
-				if c.NoCopyFirst != "" {
-					p += " (" + noCopyBefore + ": " + c.NoCopyFirst + ")"
-					v = ptr(ui.VerdictAttention)
-				}
-				parts = append(parts, p)
-			default:
-				parts = append(parts, c.Profile+" "+c.Note)
-				if !strings.HasPrefix(c.Note, "already") {
-					v = ptr(ui.VerdictAttention)
-				}
-			}
-		}
-		r.extraRow("db compaction", fmt.Sprintf("%s (%s freed)", strings.Join(parts, "; "), statedb.FormatSize(freed)), v)
-	}
+	r.compactionRow()
 	if len(still) == 0 {
 		if len(sd.Compact) > 0 {
 			text := "now under Hermes' 1 GiB snapshot limit; its own snapshot covers it"
@@ -797,7 +1051,7 @@ func (r *Run) stateDBRows(still []statedb.DB) {
 		text = "too big for Hermes' pre-update snapshot (" + sizeList(still) + "); no copy was made"
 	}
 	if _, compact, _ := r.splitByWork(still); len(compact) > 0 {
-		text += "; search index already compact for " + profileNames(compact) + " (compaction would free nothing)"
+		text += "; search index already compact for " + profileNames(compact) + " (compaction would free nothing; " + storedDataNote + ")"
 	}
 	if sd.Why != "" && strings.Contains(sd.Why, "0.23") {
 		text += "; " + sd.Why

@@ -167,6 +167,7 @@ type e2eWorld struct {
 	calls     [][]string
 	mutations []string
 	hookEnv   []map[string]string
+	hookLocks []string // the run lock file as each hook saw it
 	dumps     int
 	apiHits   int // requests the fake GitHub API served
 	apiPaths  []string
@@ -825,6 +826,8 @@ func (w *e2eWorld) pythonCmd(c execx.Cmd, rest []string) (execx.Result, error) {
 func (w *e2eWorld) hook(c execx.Cmd) (execx.Result, error) {
 	w.mu.Lock()
 	w.hookEnv = append(w.hookEnv, c.Env)
+	lock, _ := os.ReadFile(filepath.Join(w.home, ".hermes-safe-update-run"))
+	w.hookLocks = append(w.hookLocks, string(lock))
 	w.mu.Unlock()
 	w.mutate("hook " + c.Env["HERMES_SAFE_UPDATE_STAGE"])
 	if w.hookTimeout {
@@ -1045,6 +1048,7 @@ func (w *e2eWorld) environment() *environment {
 		clock:    w.clock,
 		selfPID:  w.selfPID,
 		created:  w.processCreated(),
+		boot:     func() (time.Time, bool) { return time.Time{}, false },
 		ver:      testToolVersion,
 		statedb:  w.sd,
 		sleep:    w.sleep,

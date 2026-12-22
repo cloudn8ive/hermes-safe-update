@@ -145,7 +145,7 @@
      [38;5;221m● [0m[38;5;110mPlugins        [0m[1m1[0m update: memory-demo (not applied: check only; hermes plugins update <name>)
      [38;5;221m● [0m[38;5;110mSkills         [0m[1m1[0m update: demo-skill (not applied: check only; hermes skills update)
      [38;5;221m● [0m[38;5;110mTools          [0mgit: files changed since install (see log)
-     [38;5;242m● [0m[38;5;110mNewer tools    [0m[1m2[0m newer: node 1.2.3 → 1.3.0, git 2.53.0+[1m3[0m → 2.56.0+[1m4[0m (listed only; Hermes updates them, Safe Update does not)
+     [38;5;242m● [0m[38;5;110mNewer tools    [0m[1m2[0m newer; pinned by Hermes 0.21.5 (they update with a Hermes release): node 1.2.3 → 1.3.0; not pinned (can be updated now): git 2.53.0+[1m3[0m → 2.56.0+[1m4[0m
      [38;5;78m● [0m[38;5;110mMirror         [0mnone (optional; updates check GitHub directly)
 [?25l  [K
    [38;5;240m── [0m[38;5;245mHermes Update Check[0m [38;5;240m───────────────────────────────────────────────────────[0m[38;5;245m started 9:47 AM[0m[K

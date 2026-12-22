@@ -189,6 +189,36 @@ func TestOwedWorkIsAmberAndNeverFlipsTheVerdict(t *testing.T) {
 	}
 }
 
+// Hermes v0.23.6 restarts a paused gateway after a failed dependency sync and
+// still exits 0: the run stays verified, and the warning is an amber row.
+func TestDepsPreviousWarningIsANotFinishedRow(t *testing.T) {
+	h := newHarness(t)
+	var cards []ui.Card
+	h.cards = &cards
+	h.onUpdate(0, hermesFixture(t, "update-deps-previous.txt")+"Update complete! (v0.23.5 → v0.23.6)", true)
+	h.con.Keys = []platform.Key{key('y')}
+	if err := h.run(); err != nil {
+		t.Fatalf("owed work must not fail a verified run: %v\n%s", err, h.output())
+	}
+	h.mustContain("RESULT: OK")
+	if len(cards) == 0 {
+		t.Fatalf("no card\n%s", h.output())
+	}
+	want := "The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies"
+	found := false
+	for _, r := range cards[len(cards)-1].Rows {
+		if r.Key == "Not finished" && r.Value == want {
+			found = true
+			if r.Verdict == nil || *r.Verdict != ui.VerdictAttention {
+				t.Errorf("row %q is not amber", r.Value)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no Not finished row %q in %+v", want, cards[len(cards)-1].Rows)
+	}
+}
+
 // Hermes exits 2 when another update holds the install: the run says so
 // instead of a bare "rc=2" (the RESULT line itself stays the plain one).
 func TestConcurrentUpdateExitIsNamed(t *testing.T) {
@@ -204,4 +234,41 @@ func TestConcurrentUpdateExitIsNamed(t *testing.T) {
 	if strings.Contains(h.output(), "Hermes is updated and verified") {
 		t.Errorf("claimed success\n%s", h.output())
 	}
+}
+
+// Hermes exits 1 when GitHub does not answer its channel lookup in time
+// (2026-12-01): it changed nothing, and the run says so in a STOP line and
+// the headline instead of only "RESULT: PROBLEM (update rc=1, ...)".
+func TestNotAppliedExitIsNamed(t *testing.T) {
+	out := "☤ Updating Hermes Agent...\n→ Update channel: stable\n✗ Could not resolve the stable source channel: No published stable release could be verified: " +
+		"Command '['git', 'ls-remote', '--tags', 'origin', 'refs/tags/v0.23.5']' timed out after 60 seconds. No update was applied.\n"
+	stop := "STOP Hermes could not confirm the stable release in time (its query to the update source timed out after 60 s), so it changed nothing"
+	t.Run("all back as it was", func(t *testing.T) {
+		h := newHarness(t)
+		h.onUpdate(1, out, false)
+		h.con.Keys = []platform.Key{key('y')}
+		err := h.run()
+		if !errors.Is(err, apperr.ErrUpdateProblem) {
+			t.Fatalf("err = %v, want an update problem\n%s", err, h.output())
+		}
+		h.mustContain(stop, "run Safe Update again", "RESULT: PROBLEM (update rc=1,", "Hermes stopped before changing anything: see STOP above.")
+		if strings.Contains(h.output(), "The update needs attention") || strings.Contains(h.output(), "Hermes is updated and verified") {
+			t.Errorf("wrong headline\n%s", h.output())
+		}
+	})
+	// Something is not back to normal (here: the desktop build did not
+	// verify): the STOP line stays, the headline keeps pointing at RESULT.
+	t.Run("desktop not verified", func(t *testing.T) {
+		h := newHarness(t)
+		h.onUpdate(1, out, false)
+		h.verifier = fakeVerifier{ok: false, out: "desktop build missing"}
+		h.con.Keys = []platform.Key{key('y')}
+		if err := h.run(); !errors.Is(err, apperr.ErrUpdateProblem) {
+			t.Fatalf("err = %v\n%s", err, h.output())
+		}
+		h.mustContain(stop, "The update needs attention: see RESULT above.")
+		if strings.Contains(h.output(), "Hermes stopped before changing anything") {
+			t.Errorf("benign headline next to an unverified desktop build\n%s", h.output())
+		}
+	})
 }

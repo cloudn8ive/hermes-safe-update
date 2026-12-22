@@ -745,8 +745,8 @@ func TestRepairCommandGoesAheadWithoutCommitsAndAsksY(t *testing.T) {
 		t.Fatalf("err = %v\n%s", err, h.output())
 	}
 	h.mustContain("No new commits; repairing: the update steps run again.",
-		"Hermes will close to repair this install: the update steps run again (dependencies, builds, gateway restart); that takes about",
-		"Press Y to repair it now, any other key to abort", "Repair finished and verified.")
+		"This repairs the Hermes install: Hermes closes and the update steps run again (dependencies, builds, gateway restart); that takes about",
+		"Press Y to start the repair. Any other key aborts, and nothing is changed (auto-abort in", "Repair finished and verified.")
 	if strings.Contains(h.output(), "Press R") || h.updates != 1 {
 		t.Errorf("updates=%d:\n%s", h.updates, h.output())
 	}
@@ -759,6 +759,20 @@ func TestRepairCommandNeedsTheYAndAbortsOnAnyOtherKey(t *testing.T) {
 	h.con.Keys = []platform.Key{key('n')}
 	if err := h.run(); !errors.Is(err, apperr.ErrCancelled) || h.updates != 0 || len(h.app.Calls()) != 0 {
 		t.Fatalf("err=%v updates=%d", err, h.updates)
+	}
+}
+
+// "Any other key aborts" is true for keys the prompt does not list, arrows
+// included, and a Y pressed after one starts nothing.
+func TestRepairPromptAbortsOnKeysItDoesNotList(t *testing.T) {
+	for _, k := range []platform.Key{key('x'), key(' '), key('.'), key('f'), key('r'), {Other: true}} {
+		h := newPreflightHarness(t)
+		upToDate(h)
+		h.repair = true
+		h.con.Keys = []platform.Key{k, key('y')}
+		if err := h.run(); !errors.Is(err, apperr.ErrCancelled) || h.updates != 0 || len(h.app.Calls()) != 0 {
+			t.Errorf("key %+v: err=%v updates=%d closed=%v", k, err, h.updates, h.app.Calls())
+		}
 	}
 }
 

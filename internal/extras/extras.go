@@ -68,6 +68,9 @@ type Service interface {
 	EnablePlugin(ctx context.Context, name string) EnableOutcome
 	// SetMemoryProvider runs `hermes config set memory.provider <name>`.
 	SetMemoryProvider(ctx context.Context, name string) EnableOutcome
+	// ProfilePluginsOff asks Hermes which of names are not enabled in another
+	// profile (`hermes -p <profile> plugins list --json`).
+	ProfilePluginsOff(ctx context.Context, profile string, names []string) (map[string]bool, string)
 	// UpdateSkills runs `hermes skills update`.
 	UpdateSkills(ctx context.Context) SkillsOutcome
 	// CheckStale reads the release age and the security-looking commits since.
@@ -113,6 +116,13 @@ type PluginsResult struct {
 	// update Safe Update could apply (see hermes.PinStore). A row without
 	// an entry was not looked at.
 	Pins map[string]hermes.PluginPin
+	// Off are the plugins Hermes counts as not enabled (`hermes plugins list
+	// --json`), whether or not they have an update. Hermes' check still says
+	// update=true for them; they are not offered, not applied and not a
+	// warning. Nil when Hermes could not say: then every plugin is offered.
+	Off map[string]bool
+	// OffWhy is why Off could not be filled ("" when it was).
+	OffWhy string
 }
 
 // pinned reports the verdict for a row (the zero value: not held).
@@ -124,7 +134,7 @@ func (p PluginsResult) pinned(name string) hermes.PluginPin { return p.Pins[name
 func (p PluginsResult) Updatable() []hermes.PluginRow {
 	var out []hermes.PluginRow
 	for _, r := range p.Rows {
-		if r.Updatable() && !p.pinned(r.Name).Held() {
+		if r.Updatable() && !p.Off[r.Name] && !p.pinned(r.Name).Held() {
 			out = append(out, r)
 		}
 	}
@@ -136,8 +146,20 @@ func (p PluginsResult) Updatable() []hermes.PluginRow {
 func (p PluginsResult) Held() []HeldRow {
 	var out []HeldRow
 	for _, r := range p.Rows {
-		if pin := p.pinned(r.Name); r.Updatable() && pin.Held() {
+		if pin := p.pinned(r.Name); r.Updatable() && !p.Off[r.Name] && pin.Held() {
 			out = append(out, HeldRow{Row: r, Pin: pin})
+		}
+	}
+	return out
+}
+
+// Disabled are the rows with an update (as Hermes' check counts it) whose
+// plugin is switched off: nothing is done for them.
+func (p PluginsResult) Disabled() []hermes.PluginRow {
+	var out []hermes.PluginRow
+	for _, r := range p.Rows {
+		if p.Off[r.Name] && r.Update != nil && *r.Update {
+			out = append(out, r)
 		}
 	}
 	return out
@@ -155,7 +177,7 @@ type HeldRow struct {
 func (p PluginsResult) Other() []hermes.PluginRow {
 	var out []hermes.PluginRow
 	for _, r := range p.Rows {
-		if r.Updatable() {
+		if r.Updatable() || p.Off[r.Name] {
 			continue
 		}
 		if r.NeedsFixing != nil || (r.Update != nil && *r.Update) {
@@ -275,12 +297,21 @@ func (s *Svc) probePlugins(ctx context.Context) PluginsResult {
 		s.logf("extras: plugin %s class=%s current=%s latest=%s update=%v reason=%q", r.Name, r.Class,
 			hermes.Short(r.Current), hermes.Short(r.Latest), r.Update != nil && *r.Update, r.Reason)
 	}
+	off, offWhy := s.switchedOff(ctx, rows)
+	if offWhy != "" {
+		s.logf("extras: plugin on/off state unknown (%s): disabled plugins are offered like the others", offWhy)
+	}
+	for _, r := range rows {
+		if off[r.Name] && r.Update != nil && *r.Update { // the one log line per skipped plugin
+			s.logf("extras: plugin %s is switched off in Hermes: not offered", r.Name)
+		}
+	}
 	// Which of the rows with an update are held with --ref: the check does
 	// not say, the install record does (read-only; see hermes/pins.go).
 	var pins map[string]hermes.PluginPin
 	var store *hermes.PinStore
 	for _, r := range rows {
-		if !r.Updatable() {
+		if !r.Updatable() || off[r.Name] {
 			continue
 		}
 		if store == nil {
@@ -296,7 +327,7 @@ func (s *Svc) probePlugins(ctx context.Context) PluginsResult {
 			s.logf("extras: plugin %s: pin state unknown (%s): not offered", r.Name, pin.Why)
 		}
 	}
-	return PluginsResult{Rows: rows, Pins: pins}
+	return PluginsResult{Rows: rows, Pins: pins, Off: off, OffWhy: offWhy}
 }
 
 func pinKindText(k hermes.PinKind) string {

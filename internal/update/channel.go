@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/apperr"
 	"github.com/cloudn8ive/hermes-safe-update/internal/config"
@@ -123,13 +124,54 @@ type releaseCheck struct {
 }
 
 func (r *Run) runReleaseCheck(ctx context.Context, plan hermes.Plan) releaseCheck {
+	rc := r.runReleaseCheckOnce(ctx, plan)
+	if !rc.gitHubStall() || ctx.Err() != nil {
+		return rc
+	}
+	// GitHub's git endpoint stalls now and then (seconds to minutes) while
+	// the next query goes through: one more question after a short pause,
+	// before the run stops. Any other failure is not retried.
+	r.info("update --check attempt 1 of 2 failed: GitHub did not answer in time or could not be reached (rc=%d): %s; asking Hermes again in %s",
+		rc.res.Code, execx.Tail(rc.res.Output, 300), fmtDuration(releaseCheckRetryWait))
+	if r.Sleep != nil {
+		if err := r.Sleep(ctx, releaseCheckRetryWait); err != nil {
+			return rc
+		}
+	}
+	again := r.runReleaseCheckOnce(ctx, plan)
+	outcome := "succeeded"
+	if again.err != nil || again.res.Code != 0 || again.res.TimedOut || again.parsed.Verdict == hermes.VerdictUnresolved {
+		outcome = "failed too"
+	}
+	r.info("update --check attempt 2 of 2 %s (rc=%d)", outcome, again.res.Code)
+	return again
+}
+
+// releaseCheckRetryWait is the pause before the one retry of a release
+// check that failed on a GitHub timeout or connect error.
+const releaseCheckRetryWait = 20 * time.Second
+
+func (r *Run) runReleaseCheckOnce(ctx context.Context, plan hermes.Plan) releaseCheck {
 	argv := append([]string{r.Facts.Install.Launcher}, plan.CheckArgv...)
-	res, err := r.Runner.Run(ctx, execx.Cmd{Argv: argv, Timeout: checkTimeout, Env: utf8Env})
+	res, err := r.Runner.Run(ctx, execx.Cmd{Argv: argv, Timeout: checkTimeout, Env: r.hermesUpdateEnv()})
 	rc := releaseCheck{res: res, err: err}
 	if err == nil {
 		rc.parsed = hermes.ParseChannelCheck(res.Output)
 	}
 	return rc
+}
+
+// gitHubStall: the check ran, failed (non-zero exit or Hermes could not
+// resolve the channel), and Hermes' output names a GitHub timeout or connect
+// error. Our own timeout of the whole check is not one of these.
+func (rc releaseCheck) gitHubStall() bool {
+	if rc.err != nil || rc.res.TimedOut {
+		return false
+	}
+	if rc.res.Code == 0 && rc.parsed.Verdict != hermes.VerdictUnresolved {
+		return false
+	}
+	return hermes.GitHubNetworkFailure(rc.res.Output)
 }
 
 // channelName is the channel to show for a release check: the line Hermes
@@ -166,6 +208,7 @@ func (r *Run) remoteRelease(ctx context.Context, plan hermes.Plan, pre *releaseC
 	c := hermes.UpdateCheck{Source: "git"}
 	if rc.err != nil {
 		c.Detail = rc.err.Error()
+		r.targetUnresolved()
 		return r.failedReleaseCheck(ctx, c)
 	}
 	ch := rc.parsed
@@ -177,6 +220,7 @@ func (r *Run) remoteRelease(ctx context.Context, plan hermes.Plan, pre *releaseC
 	switch {
 	case ch.Verdict == hermes.VerdictUnresolved:
 		r.noteCheck(c)
+		r.targetUnresolved()
 		reason := strings.TrimRight(ch.Reason, ". \t\r")
 		if reason == "" {
 			reason = "no reason given"
@@ -185,13 +229,20 @@ func (r *Run) remoteRelease(ctx context.Context, plan hermes.Plan, pre *releaseC
 		r.joinEarly(ctx)
 		return fmt.Errorf("%w: Hermes could not resolve the %s release: %s", apperr.ErrPreflightStop, name, reason)
 	case rc.res.Code != 0 || rc.res.TimedOut:
+		r.targetUnresolved()
 		return r.failedReleaseCheck(ctx, c)
 	case ch.Verdict == hermes.VerdictUnknown:
 		r.noteCheck(c)
+		r.targetUnresolved()
 		r.warn("Hermes output changed: `hermes update --check` printed nothing this tool recognises (see the log for the text); not guessing")
 		r.stop("could not read Hermes' update check; nothing was changed")
 		r.joinEarly(ctx)
 		return fmt.Errorf("%w: unrecognised update check output", apperr.ErrPreflightStop)
+	}
+	if r.Config.Update.Target != "" {
+		if done, err := r.targetGate(ctx, c, ch); done {
+			return err
+		}
 	}
 
 	yes, no := true, false
@@ -203,8 +254,15 @@ func (r *Run) remoteRelease(ctx context.Context, plan hermes.Plan, pre *releaseC
 		if hold {
 			// only a release proven to contain this build is updated to
 			rel := r.holdFromGit(ctx, ch, info)
+			pending := r.pinPending(ch) // the gate left its line to this point
 			if rel.state != holdContains {
+				if pending {
+					return r.targetHeld(ctx, ch, rel)
+				}
 				return r.waitForStable(ctx, c, ch, rel)
+			}
+			if pending {
+				r.targetReleaseLine(ch)
 			}
 			r.noteCheck(c)
 			r.reportRelease(c, ch, name)

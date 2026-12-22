@@ -66,7 +66,7 @@ func (r *Run) staleTag() string {
 // environment test and, as in the main update, the parent chain.
 func (r *Run) extrasCanAsk(ctx context.Context) bool {
 	c := r.Config.Run
-	if r.Mode != ModeUpdate || c.Unattended || c.Yes || r.applyBlock() != "" || r.chatEnv() != "" ||
+	if (r.Mode != ModeUpdate && r.Mode != ModeMaintain) || c.Unattended || c.Yes || r.applyBlock() != "" || r.chatEnv() != "" ||
 		r.Platform == nil || r.Platform.Console == nil || !r.Platform.Console.IsTerminal() || !r.Platform.Console.InputIsTerminal() {
 		return false
 	}
@@ -190,11 +190,26 @@ func (r *Run) extrasPlugins(ctx context.Context, p *extras.PluginsResult) {
 		return
 	}
 	attn := ptr(ui.VerdictAttention)
+	// The row this function adds is the one a later notice (after a repair)
+	// is appended to.
+	defer func(n int) {
+		if len(r.Facts.ExtraRows) > n {
+			r.pluginsRow = n + 1
+		}
+	}(len(r.Facts.ExtraRows))
 	if p.Err != "" {
-		r.extraRow("Plugins", "could not check ("+p.Err+"; see log)"+r.noticeText(nil, nil, true), attn)
+		t, _ := r.noticeText(nil, nil, true)
+		r.extraRow("Plugins", "could not check ("+p.Err+"; see log)"+t, attn)
 		return
 	}
-	up, other, held := p.Updatable(), p.Other(), p.Held()
+	up, other, held, off := p.Updatable(), p.Other(), p.Held(), p.Disabled()
+	offText := ""
+	if len(off) > 0 {
+		// switched off in config.yaml: neutral, no attention, no warning
+		offText = strings.Join(names(off), ", ") + ": disabled, not updated"
+	}
+	r.notePluginsCurrent(p.Rows, p.Off)
+	onlyCurrent := false // the extras say nothing but the "found current" note
 	extra := func() string {
 		var s string
 		for _, o := range other {
@@ -209,12 +224,25 @@ func (r *Run) extrasPlugins(ctx context.Context, p *extras.PluginsResult) {
 			s += "; " + h.HeldText()
 			r.Log.Info("plugin not offered", slog.String("name", h.Row.Name), slog.String("why", h.HeldText()))
 		}
-		return s + r.noticeText(up, held, false)
+		t, only := r.noticeText(up, held, false)
+		onlyCurrent = s == "" && only
+		return s + t
 	}
 	if len(up) == 0 {
 		v, verdict := "up to date", (*ui.Verdict)(nil)
 		if e := extra(); e != "" {
 			v, verdict = strings.TrimPrefix(e, "; "), attn
+			if onlyCurrent {
+				// the notice only named plugins the check found current
+				v, verdict = "up to date"+e, nil
+			}
+		}
+		if offText != "" {
+			v += "; " + offText
+			if verdict == nil {
+				// disabled plugins are no news; never leave this to the keyword fallback
+				verdict = ptr(ui.VerdictGood)
+			}
 		}
 		r.extraRow("Plugins", v, verdict)
 		return
@@ -227,7 +255,7 @@ func (r *Run) extrasPlugins(ctx context.Context, p *extras.PluginsResult) {
 	text := fmt.Sprintf("%d %s: %s", len(up), word, list)
 	c := r.Config.Extras
 	if c.Plugins != config.ExtrasAsk || !r.extrasCanAsk(ctx) {
-		r.extraRow("Plugins", text+extra()+" (not applied: "+r.extrasHow("hermes plugins update <name>", c.Plugins)+")", attn)
+		r.extraRow("Plugins", text+extra()+" (not applied: "+r.extrasHow("hermes plugins update <name>", c.Plugins)+")"+offSuffix(offText), attn)
 		return
 	}
 	// One question per plugin (default no); the memory provider is named as
@@ -278,8 +306,10 @@ func (r *Run) extrasPlugins(ctx context.Context, p *extras.PluginsResult) {
 			r.warn("plugin %s: %s", row.Name, o.Detail)
 		case o.Status == extras.StatusCurrent:
 			done = append(done, row.Name+" (already current)")
+			r.pluginsCurrent[row.Name] = true
 		case o.Status == extras.StatusUpdated && len(o.Problems) == 0:
 			done = append(done, row.Name)
+			r.pluginsUpdated[row.Name] = true
 			r.info("plugin %s updated", row.Name)
 		case o.Status == extras.StatusUpdated:
 			// applied, but the check afterwards found something to put right
@@ -313,7 +343,15 @@ func (r *Run) extrasPlugins(ctx context.Context, p *extras.PluginsResult) {
 	case len(skipped) > 0 || len(pinned) > 0:
 		verdict = attn
 	}
-	r.extraRow("Plugins", v+extra()+r.absentSuffix(), verdict)
+	r.extraRow("Plugins", v+extra()+r.absentSuffix()+offSuffix(offText), verdict)
+}
+
+// offSuffix is the neutral note about plugins that are switched off.
+func offSuffix(t string) string {
+	if t == "" {
+		return ""
+	}
+	return "; " + t
 }
 
 // absentSuffix explains skipped questions after one went unanswered.
@@ -439,10 +477,54 @@ func (r *Run) extrasSkills(ctx context.Context, s *extras.SkillsResult) {
 	r.Log.Info("skills update", slog.Bool("ok", o.OK), slog.String("detail", o.Detail))
 	if !o.OK {
 		r.warn("skills: %s", o.Detail)
-		r.extraRow("Skills", text+" — NOT updated: "+o.Detail, ptr(ui.VerdictBad))
+		kept := ""
+		if len(o.Kept) > 0 {
+			kept = "; kept because you edited " + pluralWord(len(o.Kept), "it", "them") + ": " + strings.Join(o.Kept, ", ")
+		}
+		r.extraRow("Skills", text+" — NOT updated: "+o.Detail+kept, ptr(ui.VerdictBad))
+		return
+	}
+	if o.KeptSeen || len(o.Kept) > 0 {
+		// informational: no warning, no verdict, even when no name could be read
+		done := o.Updated
+		if !o.UpdatedKnown {
+			done = skillsMinus(s.Check.UpdateNames(), o.Kept)
+		}
+		r.extraRow("Skills", skillsKeptText(done, o.Kept), nil)
 		return
 	}
 	r.extraRow("Skills", text+" — "+o.Detail, ptr(ui.VerdictGood))
+}
+
+// skillsMinus is the names in all that are not in drop.
+func skillsMinus(all, drop []string) []string {
+	skip := map[string]bool{}
+	for _, d := range drop {
+		skip[d] = true
+	}
+	var out []string
+	for _, n := range all {
+		if !skip[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// skillsKeptText says what happened when Hermes skipped skills the user
+// edited: informational, no warning. done are the skills updated (from
+// Hermes' own "Updating:" lines, or the check's list minus the kept ones when
+// those could not be read); kept may be empty when the names did not parse.
+func skillsKeptText(done, kept []string) string {
+	prefix := ""
+	if len(done) > 0 {
+		prefix = "updated: " + strings.Join(done, ", ") + "; "
+	}
+	if len(kept) == 0 {
+		return prefix + "some skills you edited were not updated (names: see log; merge your edits, or `hermes skills update <name> --force` overwrites them)"
+	}
+	how := "you edited " + pluralWord(len(kept), "it", "them") + " (merge your edits, or `hermes skills update <name> --force` overwrites them)"
+	return prefix + strings.Join(kept, ", ") + ": not updated, " + how
 }
 
 // ---- tools ----
@@ -479,16 +561,79 @@ func (r *Run) extrasTools(t *extras.ToolsResult) {
 	case len(t.Updates) == 0:
 		r.extraRow("Newer tools", "nothing newer listed", nil)
 	default:
+		r.extraRow("Newer tools", r.newerToolsText(t.Updates, arrow), nil)
+	}
+}
+
+// newerToolsText is the "Newer tools" row, split by what Hermes' own
+// pm/lock.json says per tool:
+//
+//   - installed version = Hermes' pin: "pinned by Hermes <ver> (they update
+//     with a Hermes release)";
+//   - not in the lock at all: "not pinned (can be updated now)";
+//   - in the lock, but installed differs from the pin: "not at Hermes' pin".
+//
+// No readable lock file = no pin claim at all. Each group shows at most a
+// few tools ("+N more (see log)"); the log has every tool and its group.
+func (r *Run) newerToolsText(ups []hermes.ToolUpdate, arrow string) string {
+	item := func(u hermes.ToolUpdate) string { return u.Name + " " + u.From + " " + arrow + " " + u.To }
+	list := func(us []hermes.ToolUpdate, max int) string {
 		var parts []string
-		for i, u := range t.Updates {
-			if i == 4 {
-				parts = append(parts, fmt.Sprintf("+%d more (see log)", len(t.Updates)-4))
+		for i, u := range us {
+			if i == max {
+				parts = append(parts, fmt.Sprintf("+%d more (see log)", len(us)-max))
 				break
 			}
-			parts = append(parts, u.Name+" "+u.From+" "+arrow+" "+u.To)
+			parts = append(parts, item(u))
 		}
-		r.extraRow("Newer tools", fmt.Sprintf("%d newer: %s (listed only; Hermes updates them, Safe Update does not)", len(t.Updates), strings.Join(parts, ", ")), nil)
+		return strings.Join(parts, ", ")
 	}
+	pins, err := hermes.ReadToolPins(r.Facts.Install.Checkout)
+	if err != nil {
+		r.Log.Info("newer tools: no pin claim: " + err.Error())
+		for _, u := range ups {
+			r.Log.Info("newer tool: " + item(u))
+		}
+		return fmt.Sprintf("%d newer: %s", len(ups), list(ups, 4))
+	}
+	var pinned, free, off []hermes.ToolUpdate
+	for _, u := range ups {
+		pin, ok := pins[u.Name]
+		switch {
+		case !ok:
+			free = append(free, u)
+			r.Log.Info("newer tool (not pinned by Hermes, can be updated now): " + item(u))
+		case pin == u.From:
+			pinned = append(pinned, u)
+			r.Log.Info("newer tool (pinned by Hermes at " + pin + "): " + item(u))
+		default:
+			off = append(off, u)
+			r.Log.Info("newer tool (Hermes pins " + pin + ", installed " + u.From + "): " + item(u))
+		}
+	}
+	by := "pinned by Hermes"
+	// The pins come from the lock.json on disk now: after an update that is
+	// the new release's lock, so name the version after the update.
+	ver := r.Facts.VersionBefore
+	if r.Facts.Versions[1] != "" {
+		ver = r.Facts.Versions[1]
+	} else if r.Facts.Verified {
+		ver = "" // updated, but the new version is not known: name none
+	}
+	if v := strings.TrimPrefix(strings.TrimPrefix(ver, "v"), "V"); v != "" {
+		by += " " + v
+	}
+	var groups []string
+	if len(pinned) > 0 {
+		groups = append(groups, fmt.Sprintf("%s (they update with a Hermes release): %s", by, list(pinned, 3)))
+	}
+	if len(free) > 0 {
+		groups = append(groups, "not pinned (can be updated now): "+list(free, 3))
+	}
+	if len(off) > 0 {
+		groups = append(groups, "not at Hermes' pin: "+list(off, 2))
+	}
+	return fmt.Sprintf("%d newer; %s", len(ups), strings.Join(groups, "; "))
 }
 
 // ---- stale stable ----
@@ -561,22 +706,65 @@ func (r *Run) noticeNames() []string {
 }
 
 // noticeOthers are the notices about other profiles.
+// Names Hermes reports as not enabled in that profile (askOtherProfiles) are
+// left out, and a notice with no name left is dropped.
 func (r *Run) noticeOthers() []hermes.CatalogNotice {
 	var out []hermes.CatalogNotice
 	for _, n := range r.Facts.CatalogNotices {
-		if n.Label != hermes.ThisProfileLabel {
-			out = append(out, n)
+		if n.Label == hermes.ThisProfileLabel {
+			continue
 		}
+		if off := r.otherOff[n.Label]; len(off) > 0 {
+			var keep []string
+			for _, name := range n.Names {
+				if !off[name] {
+					keep = append(keep, name)
+				}
+			}
+			if len(keep) == 0 {
+				continue
+			}
+			n.Names = keep
+		}
+		out = append(out, n)
 	}
 	return out
+}
+
+// askOtherProfiles asks Hermes, once per profile a notice names, which of the
+// notice's plugins are not enabled there. Any failure keeps the notice as is.
+func (r *Run) askOtherProfiles(ctx context.Context) {
+	if r.Extras == nil {
+		return
+	}
+	for _, n := range r.Facts.CatalogNotices {
+		if n.Label == hermes.ThisProfileLabel || ctx.Err() != nil {
+			continue
+		}
+		if _, done := r.otherOff[n.Label]; done {
+			continue
+		}
+		off, why := r.Extras.ProfilePluginsOff(ctx, n.Label, n.Names)
+		if why != "" {
+			r.Log.Warn("plugin catalog notice: could not ask Hermes about profile " + n.Label + ": " + why + " (the notice is shown as printed)")
+			continue
+		}
+		if r.otherOff == nil {
+			r.otherOff = map[string]map[string]bool{}
+		}
+		r.otherOff[n.Label] = off
+		r.Log.Info("plugin catalog notice: other profile checked", slog.String("profile", n.Label), slog.Int("not_enabled", len(off)))
+	}
 }
 
 // noticeText is what the notice adds to the Plugins row, as "; ..." (empty
 // when it adds nothing). up and held are the probe's offered and not offered
 // plugins; all=true lists every name (no probe result to compare with).
-func (r *Run) noticeText(up []hermes.PluginRow, held []extras.HeldRow, all bool) string {
+// onlyCurrent: everything it added is the "found current, nothing to do"
+// note, so the row needs no attention for it.
+func (r *Run) noticeText(up []hermes.PluginRow, held []extras.HeldRow, all bool) (text string, onlyCurrent bool) {
 	if len(r.Facts.CatalogNotices) == 0 {
-		return ""
+		return "", false
 	}
 	r.noticeFolded = true
 	known := map[string]bool{}
@@ -586,11 +774,17 @@ func (r *Run) noticeText(up []hermes.PluginRow, held []extras.HeldRow, all bool)
 	for _, h := range held {
 		known[h.Row.Name] = true
 	}
-	var onlyNotice, agree []string
+	var onlyNotice, agree, current []string
 	for _, name := range r.noticeNames() {
-		if known[name] {
+		switch {
+		case r.pluginsOff[name]:
+			// switched off in Hermes: the notice naming it is no news, and
+			// the Plugins row already says "disabled, not updated"
+		case known[name]:
 			agree = append(agree, name)
-		} else {
+		case r.pluginsCurrent[name]:
+			current = append(current, name)
+		default:
 			onlyNotice = append(onlyNotice, name)
 		}
 	}
@@ -605,38 +799,143 @@ func (r *Run) noticeText(up []hermes.PluginRow, held []extras.HeldRow, all bool)
 		}
 	}
 	r.Log.Info("plugin catalog notice and plugin check compared",
-		slog.String("both", strings.Join(agree, ",")), slog.String("only_notice", strings.Join(onlyNotice, ",")), slog.String("only_check", strings.Join(onlyProbe, ",")))
+		slog.String("both", strings.Join(agree, ",")), slog.String("only_notice", strings.Join(onlyNotice, ",")), slog.String("only_check", strings.Join(onlyProbe, ",")),
+		slog.String("notice_but_current", strings.Join(current, ",")))
 	var s string
+	if len(current) > 0 {
+		s += "; " + noticeCurrentText(current, false)
+	}
 	if len(onlyNotice) > 0 {
 		if all {
-			s += "; Hermes's notice after the update lists: " + strings.Join(onlyNotice, ", ") + " (apply: hermes plugins update <name>)"
+			s += "; Hermes' notice after the update lists: " + strings.Join(onlyNotice, ", ") + " (apply: hermes plugins update <name>)"
 		} else {
-			s += "; Hermes's notice after the update also lists " + strings.Join(onlyNotice, ", ") + ", which the check did not offer (apply: hermes plugins update <name>)"
+			s += "; Hermes' notice after the update also lists " + strings.Join(onlyNotice, ", ") + ", which the check did not offer (apply: hermes plugins update <name>)"
 		}
 	}
-	for _, o := range r.noticeOthers() {
+	others := r.noticeOthers()
+	for _, o := range others {
 		s += fmt.Sprintf("; Hermes also lists %s in %s: %s (apply there: hermes plugins update)", pluralize(o.Count, "update", "updates"), o.Label, strings.Join(o.Names, ", "))
 	}
-	return s
+	return s, len(current) > 0 && len(onlyNotice) == 0 && len(others) == 0
 }
 
-// noticeFallback puts the notice into a Plugins row of its own when the probe
-// did not (the plugin check is off, the extras stage did not run, or the
-// update was not verified). The row names the command.
+// noticeFallback puts the notice into the Plugins row when the probe did not
+// fold it in: the plugin check is off, the extras stage did not run, the
+// update was not verified, or the check ran before Hermes' update in this run
+// (an up-to-date run that then repaired: its Plugins row gets the note).
 func (r *Run) noticeFallback() {
 	if r.noticeFolded || len(r.Facts.CatalogNotices) == 0 {
 		return
 	}
 	r.noticeFolded = true
+	// A plugin check earlier in this run (before a repair) knows these names:
+	// current against the live catalog (the notice compared them with the
+	// checkout's pins), updated by Safe Update, or seen and not current.
+	var current, updated, seen, unseen []string
+	for _, name := range r.noticeNames() {
+		switch {
+		case r.pluginsOff[name]:
+			// switched off in Hermes (the earlier check said so): no news,
+			// no warning, and no attention mark
+		case r.pluginsUpdated[name]:
+			updated = append(updated, name)
+		case r.pluginsCurrent[name]:
+			current = append(current, name)
+		case r.pluginsSeen[name]:
+			seen = append(seen, name)
+		default:
+			unseen = append(unseen, name)
+		}
+	}
+	if r.pluginsSeen != nil {
+		r.Log.Info("plugin catalog notice and earlier plugin check compared",
+			slog.String("notice_but_current", strings.Join(current, ",")), slog.String("updated_earlier", strings.Join(updated, ",")),
+			slog.String("checked_not_current", strings.Join(seen, ",")), slog.String("not_checked", strings.Join(unseen, ",")))
+	}
+	var calm, attention []string
+	if len(current) > 0 {
+		calm = append(calm, noticeCurrentText(current, true))
+	}
+	if len(updated) > 0 {
+		calm = append(calm, "Hermes' notice after the update names "+strings.Join(updated, ", ")+", which Safe Update updated earlier in this run (nothing to do)")
+	}
+	if len(seen) > 0 {
+		attention = append(attention, "Hermes' notice after the update names "+strings.Join(seen, ", ")+
+			", which the plugin check earlier in this run did not find current (apply: hermes plugins update <name>)")
+	}
 	var parts []string
-	if names := r.noticeNames(); len(names) > 0 {
-		parts = append(parts, fmt.Sprintf("Hermes lists %s from the new catalog: %s", pluralize(len(names), "plugin update", "plugin updates"), strings.Join(names, ", ")))
+	if len(unseen) > 0 {
+		parts = append(parts, fmt.Sprintf("Hermes lists %s from the new catalog: %s", pluralize(len(unseen), "plugin update", "plugin updates"), strings.Join(unseen, ", ")))
 	}
 	for _, o := range r.noticeOthers() {
 		parts = append(parts, fmt.Sprintf("in %s: %s", o.Label, strings.Join(o.Names, ", ")))
 	}
-	if len(parts) == 0 {
+	if len(parts) > 0 {
+		attention = append(attention, strings.Join(parts, "; ")+" (not checked by Safe Update; apply: hermes plugins update <name>, or turn on: hermes plugins auto-update on)")
+	}
+	all := append(calm, attention...)
+	if len(all) == 0 {
 		return
 	}
-	r.extraRow("Plugins", strings.Join(parts, "; ")+" (not checked by Safe Update; apply: hermes plugins update <name>, or turn on: hermes plugins auto-update on)", ptr(ui.VerdictAttention))
+	text := strings.Join(all, "; ")
+	var verdict *ui.Verdict
+	if len(attention) > 0 {
+		verdict = ptr(ui.VerdictAttention)
+	}
+	if i := r.pluginsRow - 1; i >= 0 && i < len(r.Facts.ExtraRows) {
+		// The check's own row (from before the repair) gets the note.
+		row := &r.Facts.ExtraRows[i]
+		row.Value += "; " + text
+		if verdict != nil && (row.Verdict == nil || *row.Verdict == ui.VerdictGood) {
+			row.Verdict = verdict
+		}
+		r.Log.Info("plugins row: added the notice of hermes update: " + text)
+		return
+	}
+	r.extraRow("Plugins", text, verdict)
+}
+
+// notePluginsCurrent records what the live plugin check saw: every row's
+// name, and as current the rows with update_available false and the
+// installed and the latest version both known and equal.
+func (r *Run) notePluginsCurrent(rows []hermes.PluginRow, off map[string]bool) {
+	if r.pluginsCurrent == nil {
+		r.pluginsCurrent, r.pluginsSeen, r.pluginsUpdated = map[string]bool{}, map[string]bool{}, map[string]bool{}
+	}
+	// What the latest check says is off replaces what an earlier one said;
+	// off == nil means that check could not tell (plugins list failed), so an
+	// earlier answer is kept rather than counting off plugins as seen.
+	if off == nil && r.pluginsOff != nil {
+		off = r.pluginsOff
+	} else {
+		r.pluginsOff = map[string]bool{}
+	}
+	for _, p := range rows {
+		if off[p.Name] {
+			r.pluginsOff[p.Name] = true
+			continue
+		}
+		r.pluginsSeen[p.Name] = true
+		if p.Update != nil && !*p.Update && p.NeedsFixing == nil &&
+			p.Current != nil && p.Latest != nil && *p.Current != "" && *p.Current == *p.Latest {
+			r.pluginsCurrent[p.Name] = true
+		}
+	}
+}
+
+// noticeCurrentText says that the notice of `hermes update` names plugins
+// the live check found current. earlier=true: that check ran before the
+// update (or repair) in this run; an update or repair of Hermes does not
+// move an installed plugin.
+func noticeCurrentText(names []string, earlier bool) string {
+	when := "this run's plugin check"
+	if earlier {
+		when = "the plugin check earlier in this run"
+	}
+	them := "them"
+	if len(names) == 1 {
+		them = "it"
+	}
+	return fmt.Sprintf("Hermes' notice after the update names %s, but %s found %s current against the live catalog (the catalog copy in Hermes' checkout pins another commit; nothing to do)",
+		strings.Join(names, ", "), when, them)
 }

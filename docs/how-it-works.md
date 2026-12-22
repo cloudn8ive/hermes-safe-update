@@ -18,6 +18,7 @@ mirror and fetch new commits and `v*` tags into the checkout's git data
 | 3 | procs | Classify running processes: desktop, gateway, backend, kernel. On Windows, probe whether Hermes' own gateway pause would work. | |
 | 4 | wait | If anything will be stopped: sessions busy in the last `idle_window_s` (default 180 s) make it wait. Attended: `A` aborts, `F` goes on. Unattended: waits up to `idle_wait_max_s`. Then the `Y` confirmation (skipped by `--yes` and `--unattended`; it waits `confirm_timeout_s`, default 600 s, and if the answer comes more than a minute after the prompt the busy-session check runs once more and a busy chat sends the run back to waiting for idle). Right before the close stage, in every mode (also after `F`, with `--yes`, `--unattended`, after a long idle wait), the checkout lock is probed again when the last probe is more than a minute old; a lock now held ends the run with exit 4 before anything closes. On a release channel the checkout's commit is read once more at the same point: if it is not the commit the pre-flight saw (the stable hold and the rollback guard decided from that one), the run stops with exit 4 before anything closes. | exit 3 (exit 4 for a held lock or a changed checkout) |
 | 5 | close | `pre-close` hooks, graceful close with `graceful_close_s` to finish, force only after that, stop leftover backends and kernels, then claim the update-in-progress marker. | exit 3 if the app will not exit |
+| 5b | offline hooks | Only when an `offline` hook is configured, after the optional database compaction and before `hermes update` (also repair and finish runs, unattended too, never in `check`): stop the gateway (the compaction's stop, not repeated), then **check** what it can see holding the session databases (an unreadable process list, a desktop, backend, kernel or gateway process, a live gateway pid it does not recognise, and on Windows any process with `state.db`, `-wal` or `-shm` open), make a verified copy of every database when `statedb.backup` is on, look once more, and only then run the hooks. Anything found, or a copy that cannot be made, skips the hooks with one warning and an attention row per hook. A hook must still check for itself: Safe Update cannot see every program. | warning only; Ctrl+C ends the run before the update (text: stopped part-way, may have changed the database) |
 | 6 | update | `hermes update --yes --keep-stash` plus `--branch main` (main), `--channel stable` (`update.channel: stable`) or nothing (a release channel Hermes chose), capped at `update_timeout_s`. Progress follows Hermes' own output lines. When it ends, the `hermes` launcher is looked up again (the update can replace it). | |
 | 7 | verify | If a gateway ran before the update: its `code_sha` equals the checkout commit and it is alive (started if it is down, restarted once if it runs the old code; see Verification). No gateway before: none required, none started. `desktop_update_verify` passes. | result "problem": exit 1 |
 | 8 | settings | Back up and copy desktop settings to the origin the app uses now if it changed (workaround for settings lost when the renderer moved; see settings-migration.md). | warning only |
@@ -26,6 +27,22 @@ mirror and fetch new commits and `v*` tags into the checkout's git data
 | 11 | cleanup | Remove old dependency sets (Windows, verified updates only). | warning only |
 | 12 | cua | Refresh cua-driver if the update deferred it (verified updates only). | warning only |
 | 13 | summary | Summary card, timing history saved, optional mirror offer. The `Version` row counts the commits really installed (git on the old and new HEAD). After a verified update, a quick best-effort look (API, then `git ls-remote`, a few seconds) adds a `Newer` row if `main` moved meanwhile; a `Channel` row names the channel and why; on a release channel the `Newer` row reports a newer published release, never main moving; an app that was not reopened gets a `Hermes app` row. Rows about the gateway and the launcher (`Gateway check`, `Stale gateway`, `Gateway rescue`, `Double launch`, `Launcher`; see Verification) are notes and never change the result. | exit 0 verified, 1 problem |
+
+## Maintenance without an update (`maintain`)
+
+`maintain` (or `M` on the up-to-date screen) is a second list of stages for the
+work of the `offline` hooks when nothing needs updating: install check, local
+pre-flight, process listing, the wait and the `Y` of an update, the compaction
+question, close (no pre-close hooks, **no update marker**), compaction, the
+offline hooks with their holder check and copy (stage 5b), then a stage of its
+own that starts the gateway(s) that ran before and counts them, the relaunch
+as `desktop.relaunch` says, and its own card. There is no remote check (so no
+stable hold and no "up to date"), no `hermes update`, verify, settings,
+`post-update`, `post-relaunch`, cleanup or cua stage. Nothing to maintain
+(no `offline` hook, no compactable database) ends before anything is closed.
+Exit 1 when an offline hook failed, timed out or was skipped, a compaction you
+asked for did not run, or the gateway did not come back; Ctrl+C is exit 3.
+Its timing records are kept apart from update records (`kind: maintain`).
 
 ## Which channel a run uses
 
@@ -197,6 +214,8 @@ Anything else is reported as a problem, with the log path.
 the update but its `code_sha` is still the old commit (Hermes never moved it,
 or its relaunch was not seen), Safe Update stops and starts it once and waits
 for it to report the new commit. The `Stale gateway` row says what happened.
+If the gateway is still not on the new code after that one restart, the run
+ends with `RESULT: PROBLEM` (exit 1).
 Only that gateway is stopped, with a plain `hermes gateway stop` and, if it
 is still there after 20 seconds, a kill of that one process; never
 `gateway stop --all`, which on macOS and Linux would stop the gateways of
@@ -356,6 +375,7 @@ Under the Hermes home unless noted:
 | `scripts/hermes_safe_update_mirror.py` | the tool | small shim run by the Hermes cron job (`mirror setup` only) |
 | `installs/<install>/environments/<old generation>` (old dependency sets) | Hermes | **deleted** by dependency cleanup, see below |
 | `state.db`, `profiles/*/state.db` | Hermes | read-only |
+| `cache/scratch/safe-update-fts-*` | the tool | throwaway copy of Safe Update's own `state.db` copy for Hermes' own compaction check; deleted right after (also on failure or timeout) |
 | `gateway_state.json` | Hermes | read-only |
 | `config.yaml` | Hermes | read-only: only the channel record `update.installs.<id>.channel`. Never written by a run; `channel set` asks Hermes to write it |
 | `hermes-agent/.git/config` | Hermes/git | read-only: whether `origin` is the official GitHub repository (Hermes' default channel) |

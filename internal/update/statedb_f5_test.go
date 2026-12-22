@@ -51,12 +51,13 @@ func TestStateDBCopyComesBeforeEachCompaction(t *testing.T) {
 	h, sd := sdHarness(t, v0231)
 	order := ""
 	sd.backupFn = func(req statedb.BackupReq) (statedb.BackupResult, error) {
+		if len(h.app.Calls()) == 0 { // the early copy, made before the question (Hermes' own check runs on it)
+			order += "E" + req.Src.Profile[:1] + " "
+			return statedb.BackupResult{Path: req.Dir + `\` + req.Src.Profile + ".db", Size: req.Src.Size / 2}, nil
+		}
 		order += "C" + req.Src.Profile[:1] + " "
 		if req.HolderRuns {
 			t.Errorf("Hermes is closed and the gateway stopped, yet HolderRuns is set for %s", req.Src.Profile)
-		}
-		if len(h.app.Calls()) == 0 {
-			t.Error("the copy for a compaction was made before Hermes was closed")
 		}
 		return statedb.BackupResult{Path: req.Dir + `\` + req.Src.Profile + ".db", Size: req.Src.Size / 2}, nil
 	}
@@ -74,8 +75,8 @@ func TestStateDBCopyComesBeforeEachCompaction(t *testing.T) {
 	if err := h.run(); err != nil {
 		t.Fatalf("err = %v\n%s", err, h.output())
 	}
-	if order != "Cd Od Cw Ow " {
-		t.Errorf("order = %q, want each database copied right before its own compaction and no copy after", order)
+	if order != "Ew Ed Cd Od Cw Ow " {
+		t.Errorf("order = %q, want the early copies, then each database copied right before its own compaction and no copy after", order)
 	}
 	h.mustContain("a verified copy first, then the compaction", "Safe Update kept its own verified copy: default") // work is still > 1 GiB: its pre-compaction copy is the row
 }
@@ -88,7 +89,11 @@ func TestStateDBNoCopyBeforeCompactionWhenTheDiskAllowsOnlyTheCompaction(t *test
 	h.plat.Disk.(*platform.FakeDisk).FreeBytes = 22e9 // default: copy first fits; work: peak 9.7 GB + floor 10 GB fits, the extra 4.9 GB copy does not
 	order := ""
 	sd.backupFn = func(req statedb.BackupReq) (statedb.BackupResult, error) {
-		order += "C" + req.Src.Profile[:1] + " "
+		if len(h.app.Calls()) == 0 {
+			order += "E" + req.Src.Profile[:1] + " "
+		} else {
+			order += "C" + req.Src.Profile[:1] + " "
+		}
 		return statedb.BackupResult{Path: req.Dir + `\` + req.Src.Profile + ".db", Size: req.Src.Size / 2}, nil
 	}
 	h.runner.OnFunc([]string{tLauncher, "-p", "work", "sessions", "optimize-storage", "--yes"}, func(execx.Cmd) execx.Result {
@@ -105,7 +110,7 @@ func TestStateDBNoCopyBeforeCompactionWhenTheDiskAllowsOnlyTheCompaction(t *test
 	if err := h.run(); err != nil {
 		t.Fatalf("err = %v\n%s", err, h.output())
 	}
-	if order != "Cd Od Ow Cw " {
+	if order != "Ew Ed Cd Od Ow Cw " {
 		t.Errorf("order = %q, want default copied first; work compacted with no copy before and copied after", order)
 	}
 	h.mustContain("work: no copy before compaction", "default: a verified copy first")

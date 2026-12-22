@@ -200,6 +200,47 @@ update:
   #           before moving back, --unattended and --check stop (exit 4).
   # --allow-rollback is "ask" for one run. Only the stable channel is affected.
   older_release: "wait"
+  # Pin the run to one Hermes release tag, e.g. "v1.0.7" ("" = no pin, the
+  # newest release of the channel). --target vX.Y.Z overrides it for one run.
+  # With a pin Safe Update updates to exactly that release or refuses (exit 4,
+  # nothing changed); it never goes newer. Hermes itself can only install the
+  # newest release of a channel, so a pin is reachable only while that newest
+  # release IS the pin (or the pin is already installed: then the run ends
+  # like an up-to-date one, and the card says "Pinned v1.0.7; v1.0.8
+  # available, not applied"). A pin older than the installed release is
+  # refused unless --allow-rollback is given (then asked first; --unattended
+  # and check still refuse). A pin that is not installed while Hermes, or the
+  # wait for stable, keeps your build is refused too. With --plain, redirected
+  # output or the log, check prints a line a script can gate on:
+  #   Target: v1.0.7 OK (...), set by ...
+  #   Target: v1.0.7 NOT REACHABLE (...), set by ...
+  #   (or ROLLBACK ONLY with --allow-rollback); gate on the prefix + exit 0.
+  # An early stop may print no such line: always check the exit code.
+  # Right before `hermes update` the pin is checked once more (a release that
+  # appeared during the run stops the update, nothing changed), and after it
+  # the installed version is compared with the pin (newer, below, commits
+  # past it or unreadable = exit 1).
+  # Needs a release channel (stable, or follow resolving to stable).
+  target: ""
+
+github:
+  # Safe Update's own GitHub API calls (release lookup, compare, main's tip)
+  # use a token when one is available; none is required (anonymous calls are
+  # limited to 60 an hour per network address). Sources, first found wins:
+  # the GITHUB_TOKEN environment variable, GH_TOKEN, then this file. The file
+  # holds only the token; spaces and line breaks around it are trimmed, an
+  # empty file is ignored, and a file other users of the PC can read gets a
+  # one-line warning in the log. No scopes are needed (the data is public); a
+  # token only raises the 60-an-hour limit. Use one with a short expiry.
+  # The log says which source was used ("token: env
+  # GITHUB_TOKEN", "token: file <path>", "token: none") and the HTTP status of
+  # a failed call, never the token. A token GitHub rejects (401) gives one
+  # warning and the run continues without it. A relative path is relative to
+  # this file; ~ and %VAR% are expanded. A token from this file is also given
+  # to Hermes' own `hermes update --check` (GITHUB_TOKEN in that command's
+  # environment only). Tokens set in your environment pass through to `hermes
+  # update` and gateways as usual; the token file never does.
+  token_file: ""
 
 preflight:
   # Checks that run before Hermes is closed. A "stop" ends the run (exit 4)
@@ -285,7 +326,11 @@ statedb:
   #   over 1 GiB when the update starts (SQLite online read, works while Hermes
   #   has the file open; checked with PRAGMA quick_check; the newest one per
   #   profile is kept, in <hermes home>\backups\safe-update-statedb). Attended
-  #   and unattended alike: a copy changes nothing. "on" | "off".
+  #   and unattended alike: a copy changes nothing. When you configured an
+  #   "offline" hook, also a verified copy of every state.db of any size right
+  #   before the hook (the way back from what it changes); if that copy cannot
+  #   be made the hook is skipped, and "off" runs it without a copy.
+  #   "on" | "off".
   backup: "on"
   # min_free_gb: free space (decimal GB, at least 1) that must remain on the
   #   Hermes drive after a copy or a compaction; otherwise it is skipped and
@@ -294,16 +339,28 @@ statedb:
 
 # Hooks: your own commands at fixed points of the flow.
 #   when: "pre-close"      before Hermes is closed (after the confirmation)
+#         "offline"        Hermes closed AND the gateway stopped, before
+#                          `hermes update` and in `hermes-safe-update
+#                          maintain` (maintenance on state.db that needs no
+#                          process holding it; Safe Update checks what it
+#                          can see holding it and skips the hook if
+#                          anything does, but it cannot see every program:
+#                          your hook must check for itself too. Needs this
+#                          version of the tool: an older one rejects the
+#                          value)
 #         "post-update"    after a verified update, before Hermes reopens
 #         "post-relaunch"  after Hermes reopened
 #   run:  argv list; no shell is involved unless you name one as argv[0].
 #   The hook's last output line becomes its row on the summary card. A
 #   non-zero exit or a timeout is a warning only; it never turns a verified
-#   update into a failure. Each hook gets HERMES_SAFE_UPDATE_STAGE (the
-#   `when` value), HERMES_SAFE_UPDATE_RESULT, HERMES_SAFE_UPDATE_HOME (the
-#   Hermes home), HERMES_SAFE_UPDATE_CHECKOUT and HERMES_SAFE_UPDATE_PYTHON
-#   (Hermes' managed Python, looked up when the hook starts) in its
-#   environment; unknown values are empty. See docs/configuration.md.
+#   update into a failure (in a `maintain` run an offline hook that fails,
+#   times out or is skipped is exit 1). timeout_s defaults to 300 seconds, and
+#   to 1800 for `when: "offline"`. Each hook gets HERMES_SAFE_UPDATE_STAGE
+#   (the `when` value), HERMES_SAFE_UPDATE_RESULT, HERMES_SAFE_UPDATE_HOME
+#   (the Hermes home), HERMES_SAFE_UPDATE_CHECKOUT, HERMES_SAFE_UPDATE_PYTHON
+#   (Hermes' managed Python, looked up when the hook starts) and
+#   HERMES_SAFE_UPDATE_MODE (`update` or `maintain`) in its environment;
+#   unknown values are empty. See docs/configuration.md.
 hooks: []
 # On macOS/Linux use an argument list too, e.g. run: ["/bin/sh", "/home/you/x.sh"].
 # "~" and "$VAR" are not expanded in run or dir.
@@ -315,6 +372,18 @@ hooks: []
 #     timeout_s: 120
 #     dir: ""                # working directory; default the Hermes home
 # END HOOK EXAMPLE
+# An offline hook (archive old sessions, then `hermes sessions optimize`).
+# Safe Update makes a verified copy of every session database right before it
+# (statedb.backup: on) and skips the hook when something holds the database.
+# Make the script check that nothing else has state.db open before it writes,
+# and never pass --force to `hermes sessions optimize`:
+#   - name: "archive-sessions"
+#     when: "offline"
+#     run: ["/bin/sh", "/home/you/scripts/archive-sessions.sh"]
+#     timeout_s: 1800      # the default for offline hooks; raise it for a huge database
+# Run the same hook without an update (works on a current Hermes and during
+# the stable hold; add --unattended for a scheduled task):
+#   hermes-safe-update maintain
 
 logging:
   level: "info"              # debug | info | warn | error (--log-level overrides)

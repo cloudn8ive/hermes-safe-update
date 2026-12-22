@@ -52,7 +52,7 @@ func TestHookTimeoutKillsGrandchildForReal(t *testing.T) {
 	t.Setenv("HSU_HOOK_HELPER", "parent")
 	t.Setenv("HSU_HOOK_PIDFILE", pidFile)
 	start := time.Now()
-	out := h.Run(context.Background(), config.HookPostUpdate, nil)
+	out := h.Run(context.Background(), config.HookPostUpdate, nil, nil)
 	if len(out) != 1 || !out[0].TimedOut {
 		t.Fatalf("out = %+v (after %v)", out, time.Since(start))
 	}

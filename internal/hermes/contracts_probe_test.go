@@ -90,8 +90,22 @@ func TestProbeVerifiedIsTheHermesLineTheCheckWasReadFrom(t *testing.T) {
 		"v0.23.3":                          true, // re-read: persistence/ moved the code, same terms
 		"0.23.3+canary.2":                  true,
 		"0.23.3+2.gabc1234":                false,
-		"0.23.4":                           false,
-		"v0.23.4+canary.1":                 false,
+		"v0.23.4":                          true, // source diff vs v0.23.3: FTS files byte-identical
+		"0.23.4":                           true,
+		"v0.23.4+canary.1":                 true,
+		"0.23.4+3.gabc1234":                false,
+		"0.23.5":                           true, // source diff vs v0.23.4: the four decision files are byte-identical
+		"v0.23.5":                          true,
+		"v0.23.5+canary.1":                 true,
+		"0.23.5+2.gabc1234":                false,
+		"0.23.6":                           true, // diff vs v0.23.5: _maintenance.py byte-identical, schema 34 outside the FTS terms
+		"v0.23.6":                          true,
+		"0.23.6+canary.4":                  true,
+		"v0.23.6+canary.1.2":               true,
+		"0.23.6+3.gabc1234":                false,
+		"0.23.7":                           false,
+		"v0.23.7":                          false,
+		"0.24.0":                           false,
 		"0.23.9+5.gabc1234":                false,
 		"0.23":                             false,
 		"0.23.10":                          false,

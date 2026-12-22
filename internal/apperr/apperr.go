@@ -7,6 +7,7 @@ package apperr
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/config"
 )
@@ -27,19 +28,39 @@ const (
 )
 
 var (
-	ErrUpdateProblem    = errors.New("update needs attention")
-	ErrNotRetried       = errors.New("the last update did not finish and was not retried")
-	ErrLauncherMissing  = errors.New("hermes launcher not found")
-	ErrCancelled        = errors.New("cancelled; nothing was changed")
-	ErrPreflightStop    = errors.New("pre-flight stopped the update; nothing was changed")
-	ErrNotCheckout      = errors.New("not a managed source-checkout install")
-	ErrHermesRunning    = errors.New("the Hermes desktop app is running")
-	ErrUsage            = errors.New("usage error")
-	ErrUntestedDeclined = errors.New("untested platform not accepted")
+	ErrUpdateProblem   = errors.New("update needs attention")
+	ErrNotRetried      = errors.New("the last update did not finish and was not retried")
+	ErrLauncherMissing = errors.New("hermes launcher not found")
+	ErrCancelled       = errors.New("cancelled; nothing was changed")
+	ErrPreflightStop   = errors.New("pre-flight stopped the update; nothing was changed")
+	ErrNotCheckout     = errors.New("not a managed source-checkout install")
+	ErrHermesRunning   = errors.New("the Hermes desktop app is running")
+	// ErrMaintenanceProblem: a `maintain` run finished, but an offline hook
+	// failed, timed out or was skipped (a process held state.db, no copy
+	// could be made), or the gateway did not come back. Exit 1, like an
+	// update that needs attention: the hooks are the whole job of that run.
+	ErrMaintenanceProblem = errors.New("maintenance needs attention")
+	ErrUsage              = errors.New("usage error")
+	ErrUntestedDeclined   = errors.New("untested platform not accepted")
 	// ErrNotImplemented marks skeleton stubs still to be filled in by the
 	// owning implementer task. None may remain at release.
 	ErrNotImplemented = errors.New("not implemented yet")
 )
+
+// stoppedPartWay is Ctrl+C in the middle of a step that changes data (an
+// offline hook). It is a cancel (exit 3, every end-of-run step still reopens
+// Hermes), but its text must not say "nothing was changed": the hook was cut
+// off part-way and may have changed the database.
+type stoppedPartWay struct{ msg string }
+
+func (e *stoppedPartWay) Error() string        { return e.msg }
+func (e *stoppedPartWay) Is(target error) bool { return target == ErrCancelled }
+
+// StoppedPartWay is the error of a Ctrl+C that cut off a data-changing step.
+// errors.Is(err, ErrCancelled) is true, so the exit code is 3.
+func StoppedPartWay(format string, a ...any) error {
+	return &stoppedPartWay{msg: fmt.Sprintf(format, a...)}
+}
 
 // ExitCode maps an error chain to the documented exit code.
 func ExitCode(err error) int {

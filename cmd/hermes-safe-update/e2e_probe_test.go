@@ -122,7 +122,7 @@ func TestE2EProbeCheckRowForCompactDatabases(t *testing.T) {
 	before := w.storeBytes()
 	w.cli("--plain", "check")
 	w.wantCode(apperr.OK)
-	w.wantScreen("state.db", "work 4.5 GB, default 1.2 GB over Hermes' 1 GiB snapshot limit (search index already compact; Safe Update keeps its own copy)")
+	w.wantScreen("state.db", "work 4.5 GB, default 1.2 GB over Hermes' 1 GiB snapshot limit (search index already compact; Safe Update keeps its own copy; compaction cannot shrink a compact index; to make the file smaller, delete old sessions (hermes sessions prune), then run hermes sessions optimize with Hermes closed)")
 	w.noScreen("offers to compact")
 	w.nothingChanged(before)
 	if len(sd.copied) != 0 {

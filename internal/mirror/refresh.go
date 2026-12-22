@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/execx"
+	"github.com/cloudn8ive/hermes-safe-update/internal/ghauth"
 )
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -58,12 +59,18 @@ func (s *Svc) apiGet(ctx context.Context, path, accept string, timeout time.Dura
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := s.d.HTTP.Do(req)
+	what := path
+	if i := strings.IndexByte(what, '?'); i >= 0 {
+		what = what[:i]
+	}
+	resp, err := s.d.Auth.Do(s.d.HTTP, req)
 	if err != nil {
+		s.logf("GitHub API " + what + " failed: " + err.Error())
 		return nil, false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		s.logf("GitHub API " + what + " failed: " + ghauth.FailureText(resp) + " (token: " + s.d.Auth.Source() + ")")
 		return nil, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))

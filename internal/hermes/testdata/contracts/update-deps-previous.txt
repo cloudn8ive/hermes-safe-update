@@ -1,0 +1,5 @@
+→ Pulling updates...
+  ✓ Paused gateway profile(s): default
+  ⚠ Update follow-up 'dependencies' did not finish: uv sync exited 1 (dependencies not installed yet — the next launch retries)
+  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.
+    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.

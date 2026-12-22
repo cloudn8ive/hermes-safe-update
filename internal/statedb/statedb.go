@@ -61,6 +61,10 @@ type Service interface {
 	// CompactionWork asks, read-only, whether Hermes has compaction work on
 	// the database at path (see CompactionWork).
 	CompactionWork(ctx context.Context, path string) Compaction
+	// HermesCompaction asks Hermes' own fts_optimize_available(), with Hermes'
+	// own Python, about a throwaway copy of the verified copy (see
+	// HermesOptimizeCheck).
+	HermesCompaction(ctx context.Context, req HermesCheckReq) HermesCheck
 	// Backup makes (and verifies) a copy of one database.
 	Backup(ctx context.Context, req BackupReq) (BackupResult, error)
 }
@@ -77,6 +81,11 @@ func (Real) Ignored(home string) []string { return Ignored(home) }
 // CompactionWork implements Service.
 func (Real) CompactionWork(ctx context.Context, path string) Compaction {
 	return CompactionWork(ctx, path)
+}
+
+// HermesCompaction implements Service.
+func (Real) HermesCompaction(ctx context.Context, req HermesCheckReq) HermesCheck {
+	return HermesOptimizeCheck(ctx, req)
 }
 
 // Backup implements Service.

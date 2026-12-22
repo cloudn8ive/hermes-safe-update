@@ -344,7 +344,17 @@ func lastUseful(out string) string {
 type SkillsOutcome struct {
 	OK     bool
 	Detail string
-	Output string
+	// Kept are the skills Hermes skipped because you edited them (also on a
+	// failure, when its output named them). KeptSeen: Hermes said it kept
+	// some, whether or not the names could be read.
+	Kept     []string
+	KeptSeen bool
+	// Updated are the skills Hermes reports it updated ("Updating: <name>"
+	// lines, matching its "Updated N skill(s)." line); UpdatedKnown is false
+	// when those disagree or are missing, and Updated is then nil.
+	Updated      []string
+	UpdatedKnown bool
+	Output       string
 }
 
 // UpdateSkills runs `hermes skills update`. Hermes skips skills you edited
@@ -356,12 +366,17 @@ func (s *Svc) UpdateSkills(ctx context.Context) SkillsOutcome {
 	if why := failText(res, err); why != "" {
 		return SkillsOutcome{Detail: why, Output: res.Output}
 	}
-	skipped := strings.Contains(res.Output, hermes.SkillsKeptEdits)
-	switch {
-	case res.Code != 0 || strings.Contains(res.Output, hermes.SkillsNotUpdated):
-		return SkillsOutcome{Detail: "Hermes did not update every skill: " + lastUseful(res.Output), Output: res.Output}
-	case skipped:
-		return SkillsOutcome{OK: true, Detail: "updated; skills you edited were kept (hermes skills update <name> --force overwrites them)", Output: res.Output}
+	kept := hermes.SkillsKept(res.Output)
+	seen := len(kept) > 0 || strings.Contains(res.Output, hermes.SkillsKeptEdits)
+	if res.Code != 0 || strings.Contains(res.Output, hermes.SkillsNotUpdated) {
+		return SkillsOutcome{Detail: "Hermes did not update every skill: " + lastUseful(res.Output), Kept: kept, KeptSeen: seen, Output: res.Output}
 	}
-	return SkillsOutcome{OK: true, Detail: "updated", Output: res.Output}
+	upd, known := hermes.SkillsUpdated(res.Output)
+	o := SkillsOutcome{OK: true, Kept: kept, KeptSeen: seen, Updated: upd, UpdatedKnown: known, Output: res.Output}
+	if seen {
+		o.Detail = "skills you edited were not updated (merge your edits, or `hermes skills update <name> --force` overwrites them)"
+	} else {
+		o.Detail = "updated"
+	}
+	return o
 }

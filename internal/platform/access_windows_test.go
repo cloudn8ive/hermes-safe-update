@@ -161,3 +161,30 @@ func TestAccessJunctionIsNotFollowed(t *testing.T) {
 		t.Errorf("Children = %v", names)
 	}
 }
+
+// The offline hooks' holder check relies on this: a SQLite process opens its
+// file with FILE_SHARE_READ|FILE_SHARE_WRITE (no FILE_SHARE_DELETE). A read
+// probe still passes, the modify probe (delete access) is a sharing violation,
+// and it passes again once the holder closed the file.
+func TestAccessModifyProbeSeesAHolderThatSharesReadAndWriteOnly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state.db")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := windows.UTF16PtrFromString(file)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := winAccess{}
+	if r := a.Probe(file, AccessRead); r.Busy || r.Err != nil {
+		t.Errorf("read probe of a file open for sharing read and write: %+v", r)
+	}
+	if r := a.Probe(file, AccessModify); !r.Busy || r.Denied {
+		t.Errorf("modify probe of a file a SQLite-style holder has open: %+v, want busy", r)
+	}
+	_ = windows.CloseHandle(h)
+	if r := a.Probe(file, AccessModify); r.Busy || r.Denied || r.Err != nil || r.Missing {
+		t.Errorf("modify probe after the holder closed: %+v", r)
+	}
+}

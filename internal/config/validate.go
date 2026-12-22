@@ -151,6 +151,10 @@ func (f File) Validate() error {
 		add("update.older_release", "must be one of wait, ask (got %q)", f.Update.OlderRelease)
 	}
 
+	if f.Update.Target != "" && !TargetRe.MatchString(f.Update.Target) {
+		add("update.target", "must be a release tag like v1.0.7 (got %q)", f.Update.Target)
+	}
+
 	switch f.Preflight.ACLCheck {
 	case PreflightStop, PreflightWarn, PreflightOff:
 	default:
@@ -203,9 +207,9 @@ func (f File) Validate() error {
 		}
 		names[h.Name] = true
 		switch h.When {
-		case HookPreClose, HookPostUpdate, HookPostRelaunch:
+		case HookPreClose, HookOffline, HookPostUpdate, HookPostRelaunch:
 		default:
-			add(base+".when", "must be one of pre-close, post-update, post-relaunch (got %q)", h.When)
+			add(base+".when", "must be one of pre-close, offline, post-update, post-relaunch (got %q)", h.When)
 		}
 		if len(h.Run) == 0 || strings.TrimSpace(h.Run[0]) == "" {
 			add(base+".run", "must be a non-empty argv list, e.g. [\"/bin/sh\", \"/abs/x.sh\"] or [\"powershell.exe\", \"-File\", \"x.ps1\"]")

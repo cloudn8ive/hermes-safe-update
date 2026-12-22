@@ -27,3 +27,8 @@ func ProcessCreated(pid int) (time.Time, bool) {
 	}
 	return time.Unix(0, c.Nanoseconds()), true
 }
+
+// CreateTimeReadable: ProcessCreated can read the creation time of any
+// process this user can open, so a pid it cannot read is not a process of
+// this user (see hermes.RunLock.Created).
+const CreateTimeReadable = true

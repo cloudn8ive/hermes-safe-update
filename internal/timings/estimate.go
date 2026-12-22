@@ -309,6 +309,16 @@ func (e *Estimator) ExpectSkip(key string, skip bool) {
 	}
 }
 
+// SetKind changes the kind of run (an update run that turns into a `maintain`
+// run after the up-to-date question) and re-estimates from that kind's history.
+func (e *Estimator) SetKind(kind string) {
+	if e.Kind == kind {
+		return
+	}
+	e.Kind = kind
+	e.recompute()
+}
+
 // SetConditions updates the known conditions and re-estimates. Fields left
 // nil/empty keep their earlier value.
 func (e *Estimator) SetConditions(c Conditions) {

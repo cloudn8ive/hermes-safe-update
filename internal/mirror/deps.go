@@ -12,6 +12,7 @@ import (
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/config"
 	"github.com/cloudn8ive/hermes-safe-update/internal/execx"
+	"github.com/cloudn8ive/hermes-safe-update/internal/ghauth"
 	"github.com/cloudn8ive/hermes-safe-update/internal/platform"
 )
 
@@ -72,6 +73,8 @@ type Deps struct {
 	HTTP     *http.Client // default: plain client, per-call timeouts via ctx
 	APIBase  string       // empty = no API (git only); main sets DefaultAPIBase, tests an httptest URL
 	CloneURL string       // default the official GitHub URL (tests: a local bare repo)
+	// Auth adds the optional GitHub token to every API call (nil = anonymous).
+	Auth *ghauth.Client
 
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration)

@@ -19,6 +19,7 @@ import (
 	"github.com/cloudn8ive/hermes-safe-update/internal/apperr"
 	"github.com/cloudn8ive/hermes-safe-update/internal/config"
 	"github.com/cloudn8ive/hermes-safe-update/internal/execx"
+	"github.com/cloudn8ive/hermes-safe-update/internal/ghauth"
 	"github.com/cloudn8ive/hermes-safe-update/internal/logx"
 	"github.com/cloudn8ive/hermes-safe-update/internal/mirror"
 	"github.com/cloudn8ive/hermes-safe-update/internal/platform"
@@ -53,8 +54,15 @@ type environment struct {
 	// test that runs on fake pids must set it: the real lookup would open a real
 	// process that happens to have the number.
 	created func(pid int) (time.Time, bool)
+	// boot is when the system last started (nil = platform.BootTime). A run
+	// lock started before it is dead; a test with a virtual clock must set it
+	// (the real boot time would be after every moment of the virtual clock).
+	boot    func() (time.Time, bool)
 	ver     string          // tool version to show (tests pin it; "" = resolveVersion of the build)
 	statedb statedb.Service // session database probe and copy (nil = the real disk)
+
+	ghAuth        *ghauth.Client                         // resolved GitHub token (once per process)
+	othersCanRead func(path string) (others, known bool) // token-file permission check (nil = the platform's)
 }
 
 // toolVersion is the version the tool reports on screen, in --version and in
@@ -73,6 +81,33 @@ func (env *environment) processCreated() func(int) (time.Time, bool) {
 		return env.created
 	}
 	return platform.ProcessCreated
+}
+
+// runLockCreated is the creation-time lookup of the run lock: the real one
+// only where creation times can be read (a pid that cannot be read is then
+// not a run of this user); nil elsewhere, where a live pid counts as the
+// holder and only the pid, the boot time and the lock's age decide.
+func (env *environment) runLockCreated() func(int) (time.Time, bool) {
+	return env.runLockCreatedWhere(platform.CreateTimeReadable)
+}
+
+func (env *environment) runLockCreatedWhere(readable bool) func(int) (time.Time, bool) {
+	if env.created != nil {
+		return env.created
+	}
+	if !readable {
+		return nil
+	}
+	return platform.ProcessCreated
+}
+
+// systemBoot is the boot-time lookup of the run (the real one unless a test
+// injects one).
+func (env *environment) systemBoot() func() (time.Time, bool) {
+	if env.boot != nil {
+		return env.boot
+	}
+	return platform.BootTime
 }
 
 // now is the clock of the run (the real one unless a test injects one).
@@ -150,6 +185,7 @@ var commands = map[string]func(ctx context.Context, o options, cfg *config.Confi
 func init() {
 	commands["run"] = runFlow(update.ModeUpdate, false)
 	commands["repair"] = runFlow(update.ModeUpdate, true)
+	commands["maintain"] = runFlow(update.ModeMaintain, false)
 	commands["check"] = runFlow(update.ModeCheck, false)
 	commands["mirror setup"] = mirrorSetup
 	commands["mirror refresh"] = mirrorRefresh
@@ -228,6 +264,9 @@ func loadConfig(o options, env *environment) (*config.Config, error) {
 		f.Channel = &o.channel
 	}
 	f.AllowRollback = b("allow-rollback", &o.allowRoll)
+	if o.set["target"] {
+		f.Target = &o.target
+	}
 	cfg, err := config.Load(opt)
 	if err != nil {
 		return nil, err

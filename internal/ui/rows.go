@@ -107,6 +107,36 @@ func (s *style) paint(value string, base []string) string {
 	return b.String()
 }
 
+// hasBad reports a bad keyword in v that is not counted by zero: "0 missing-copy"
+// and "no errors" say all is well. Go's RE2 has no lookbehind, so the text
+// before each match is looked at.
+func hasBad(v string) bool {
+	for _, m := range badRe.FindAllStringIndex(v, -1) {
+		if !zeroCounted(v[:m[0]]) {
+			return true
+		}
+	}
+	return false
+}
+
+// zeroCounted: pre ends in a standalone 0 or "no" (then spaces).
+func zeroCounted(pre string) bool {
+	pre = strings.TrimRight(pre, " 	")
+	for _, w := range []string{"0", "no"} {
+		if strings.HasSuffix(strings.ToLower(pre), w) {
+			rest := pre[:len(pre)-len(w)]
+			if rest == "" {
+				return true
+			}
+			c := rune(rest[len(rest)-1])
+			if !wordOrDot(c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // verdictColours returns the dot colour and the value colour of a row.
 func (s *style) verdictColours(r Row) (dot, val string) {
 	c := s.th.Colors
@@ -122,7 +152,7 @@ func (s *style) verdictColours(r Row) (dot, val string) {
 		return c.Neutral, ""
 	}
 	switch v := r.Value; {
-	case badRe.MatchString(v):
+	case hasBad(v):
 		return c.Err, c.Err
 	case calmRe.MatchString(v):
 		return c.OK, ""

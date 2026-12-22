@@ -69,7 +69,7 @@ func TestE2ECatalogNoticeIsFoldedIntoThePluginsRow(t *testing.T) {
 	w.transcript("catalog-notice-folded")
 	w.wantCode(apperr.OK)
 	w.wantScreen("Hermes is updated and verified.", "Update memory-demo (your memory provider)", "1 of 1 updated: memory-demo",
-		"Hermes's notice after the update also lists notes-demo, which the check did not offer")
+		"Hermes' notice after the update also lists notes-demo, which the check did not offer")
 	w.noScreen("plugin update(s) from the new catalog", "apply: hermes plugins update   (or turn on")
 	if n := strings.Count(w.screen(), "Update memory-demo"); n != 1 {
 		t.Errorf("the plugin question appeared %d times", n)

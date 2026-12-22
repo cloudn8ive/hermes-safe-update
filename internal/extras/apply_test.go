@@ -539,8 +539,14 @@ func TestProbesAreStillCancellable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	svc.Probe(ctx, Options{Plugins: true})
-	if len(r.seen) != 1 || r.seen[0].err == nil {
-		t.Errorf("a probe did not see the cancelled context: %+v", r.seen)
+	// the check, then Hermes' plugin list (the switched-off question)
+	if len(r.seen) < 1 {
+		t.Errorf("no probe ran: %+v", r.seen)
+	}
+	for _, c := range r.seen {
+		if c.err == nil {
+			t.Errorf("a probe did not see the cancelled context: %+v", r.seen)
+		}
 	}
 }
 

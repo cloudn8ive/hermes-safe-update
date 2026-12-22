@@ -83,6 +83,11 @@ type Sessions interface {
 type GatewayState struct {
 	CodeSHA string `json:"code_sha"`
 	PID     int    `json:"pid"`
+	// GatewayState ("running", "stopped", ...) and UpdatedAt (ISO 8601) say
+	// whether PID can still be a gateway: Hermes stamps the writer's own pid
+	// into every record, the "stopped" one too.
+	GatewayState string `json:"gateway_state"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // GateResult of the Windows pause-gate probe.

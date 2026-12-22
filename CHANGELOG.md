@@ -2,7 +2,361 @@
 
 Format follows [Keep a Changelog](https://keepachangelog.com/). Dates are UTC.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-22
+
+### Added
+
+- **Pin a Hermes release: `update.target: vX.Y.Z` in `safe-update.yaml`, or
+  `--target vX.Y.Z` for one run (the flag wins).** Hermes' CLI cannot
+  install a chosen tag (a release channel always installs its newest
+  release), so a pinned run goes on only when the release Hermes would
+  install equals the pin; otherwise it stops before closing anything
+  (exit 4, nothing changed) and never goes newer. Pin installed and a newer
+  release out: exit 0, card `Pinned v1.0.7; v1.0.8 available, not applied`.
+  A pin older than the installed build is refused unless `--allow-rollback`
+  is given (the rollback guard then asks; unattended and check refuse). An
+  unknown tag, a check that names no release, or a pin on the main or a
+  preview channel is refused, and so is a pin that is not installed while Hermes waits for the
+  next release or the wait for stable keeps the installed build. With
+  `--plain`, redirected output or in the log, `check` and a pinned run print
+  `Target: vX.Y.Z OK|NOT REACHABLE|ROLLBACK ONLY (...), set by ...` (gate on
+  the exact prefix `Target: vX.Y.Z OK` together with exit code 0). An early
+  stop may print no such line and a failed re-check adds a second one, so
+  always check the exit code. Right before
+  `hermes update` runs, a pinned run asks Hermes once more which release it
+  would install: a release published since pre-flight stops the update
+  there (exit 4, nothing updated, Hermes brought back as it was). A GitHub
+  stall in this check is retried once like in pre-flight; without an answer
+  the run stops the same way, logs what the check printed, and the card says
+  the pinned release could not be confirmed. After the
+  update the installed version is compared with the pin; if Hermes still
+  went newer, the card's Target row is red and the exit is not 0; a version
+  below the pin, with commits past it or unreadable, or a Hermes that stayed
+  on another build, is exit 1 (pin not confirmed). Whether the offered
+  release is already installed is decided by Hermes' own release check, not by
+  the version text, which can lack its commit count. A pinned
+  run whose installed version cannot be read is refused. A malformed value
+  is a config/usage error.
+- **GitHub token for Safe Update's own GitHub API calls** (release lookup,
+  compare, main's tip): `GITHUB_TOKEN`, then `GH_TOKEN`, then the new
+  `github.token_file` (trimmed; empty or unreadable files ignored with a log
+  note; a one-line warning when other users of the PC can read the file).
+  The log names the source (`token: env GITHUB_TOKEN` / `token: file <path>`
+  / `token: none`) and the HTTP status of every failed GitHub API call
+  (rate limit with its reset time), never the token. A rejected token
+  (401) warns once and the run continues anonymously. A token from
+  `github.token_file` is also given to Hermes' own `update --check` (as
+  `GITHUB_TOKEN` in that command's environment only, never in argv, hooks or
+  logs); the log then says
+  ``token: file <path> (also given to Hermes' own `update --check` as GITHUB_TOKEN; not to `hermes update`)``.
+  It is not given to `hermes update`, which restarts gateways that
+  would keep it. Tokens set in your environment pass through to
+  `hermes update` and gateways as usual; the token file never does. Without
+  one, its own release lookup uses a token in Hermes' own `.env`, or
+  `gh auth token`, else anonymous, and may hit the 60-an-hour limit; then it
+  exits with "No update was applied" (nothing changed) and Safe Update reports
+  it.
+
+- **`when: offline` hooks.** A new hook point that runs with Hermes closed
+  and the gateway stopped, after the optional database compaction and before
+  `hermes update`, for maintenance on `state.db` that needs no process
+  holding it (for example archiving old sessions and then running
+  `hermes sessions optimize`; `post-update` is too late, the gateway is back
+  by then). If an `offline` hook is configured and the gateway runs, Safe
+  Update stops it the way the compaction does (never `--force`). **It then
+  checks, and skips the hooks (one warning, an attention card row per hook,
+  the update goes on) unless nothing it can see holds the databases:** the
+  process list must be readable (an unreadable list counts as "held"), no
+  desktop, backend, kernel or gateway process of this install may run
+  (a gateway that came back, a backend that could not be killed), no live
+  gateway pid in `gateway_state.json` may be one it does not recognise (it
+  cannot stop that), and on Windows no other process may have `state.db`,
+  `state.db-wal` or `state.db-shm` open (an open-only probe through
+  `platform.Access`). macOS and Linux have no file probe: there only the
+  process checks apply. The check is not a guarantee, and the docs now say so:
+  a `hermes chat`, a dashboard or a backup tool is only found by its open
+  files, so a hook must check for itself and must never pass `--force` to
+  `hermes sessions optimize`. Same rules as other hooks: process-tree kill,
+  `HERMES_SAFE_UPDATE_STAGE=offline`, `HERMES_SAFE_UPDATE_RESULT=unknown`,
+  warn-only in an update. It runs on updates, repairs and finishing an
+  unfinished update, attended or unattended, never in `check`. Ctrl+C stops
+  the hook and the run before the update (Hermes and the gateway are started
+  again); the text says the hook was stopped part-way and may have changed
+  the database, the hook is marked `interrupted`, hooks after it do not start
+  and the rows of the ones that finished stay. After a hook was stopped by its
+  timeout or Ctrl+C the holder check runs again (a killed hook's child can
+  keep the file open). **`timeout_s` defaults to 1800 s for `offline` hooks**
+  (300 s for the others): a timeout kills the hook in the middle of its
+  `VACUUM`. The step has its own progress step, `hooks_offline`
+  ("Running your offline hooks"), an estimate seeded from the hooks'
+  timeouts (at most 30 min, `tunables.step_seconds.hooks_offline` overrides;
+  the history takes over), a line saying what runs and for how long, a
+  heartbeat every minute, and the end of a failed or timed-out hook's output in
+  the log. Rows are `name (offline)`, with an attention verdict when a hook was
+  skipped, failed (`failed (exit N): ...`), timed out or interrupted. A sixth
+  hook variable, `HERMES_SAFE_UPDATE_MODE` (`update` or `maintain`), is set for
+  every hook. **Needs this exe:** the config loader is strict, so a
+  `safe-update.yaml` with `when: offline` is rejected by an older
+  `hermes-safe-update` on another machine; update that machine first.
+- **A verified copy right before the offline hooks.** With `statedb.backup: on`
+  (the default) Safe Update copies every session database, of any size (not
+  only the ones over 1 GiB), after the gateway is stopped and right before
+  the hooks: Hermes' own pre-update snapshot only comes after them, so
+  without the copy there was no way back from a hook that deleted sessions.
+  A database the compaction already copied in the same run is not copied
+  again. It keeps `statedb.min_free_gb` free and replaces the older copy of
+  that profile (one database's worth of disk). If it cannot be made the hooks
+  are skipped, with the reason; `statedb.backup: off` runs them without a copy.
+- **`maintain`: maintenance without an update.** `hermes-safe-update maintain`
+  (and `M` on the attended "Hermes is up to date" screen, offered when an
+  offline hook is configured or a database can be compacted) waits for idle
+  sessions and asks the usual `Y`, asks the compaction question, closes Hermes
+  (no pre-close hooks, **no update-in-progress marker**), compacts, runs the
+  offline hooks with the checks above, starts the gateway(s) that ran before
+  and counts them, reopens Hermes as `desktop.relaunch` says (no
+  `post-update` or `post-relaunch` hooks: they react to an update) and prints
+  its own card. There is no update check, so it works on a current Hermes and
+  during the stable hold; `--unattended` and `--yes` work (the compaction is
+  then never asked), `--force`, `--channel` and `--allow-rollback` do not
+  apply. Nothing to maintain ends before anything is closed. **Exit 1** when an
+  offline hook failed, timed out or was skipped, a compaction you asked for did
+  not run, or the gateway did not come back (the hooks are the whole job, so
+  unlike an update this is not just a warning); Ctrl+C is exit 3. Its timing
+  records are kept apart (`kind: maintain`). README, `docs/configuration.md`
+  and `docs/how-it-works.md` have a section each, with a Task Scheduler example.
+
+### Changed
+
+- **The question before a repair says that Y starts it** ("Press Y to start
+  the repair. Any other key aborts, and nothing is changed"), and
+  every other key does abort it.
+- **The pre-flight release check is retried once on a GitHub timeout or
+  connect error** (`git ls-remote ... timed out after 60 seconds`, "Failed
+  to connect to github.com", "Could not resolve host: github.com",
+  "Connection to api.github.com failed"): Safe Update waits 20 s and asks
+  Hermes again before stopping with exit 4. Both attempts are logged; any
+  other failure is not retried.
+- **"Newer tools" row: per tool, from Hermes' `pm/lock.json`.** Tools at
+  Hermes' pin read "pinned by Hermes <ver> (they update with a Hermes
+  release)"; tools Hermes does not pin are listed separately as "not pinned
+  (can be updated now)"; tools in the lock at another version as "not at
+  Hermes' pin". No readable lock file: no pin claim. The blanket "pinned by
+  Hermes ...; nothing to do" note is gone.
+
+- **Hermes decides whether compaction helps.** Every new Hermes release used
+  to make the read-only mirror of `fts_optimize_available()` say "unknown",
+  which asked a needless compaction question. An attended update now asks
+  Hermes' own `fts_optimize_available()`, with Hermes' own Python, about a
+  throwaway copy of Safe Update's verified copy of the database (never the
+  live database, and never the verified copy itself, because Hermes opens the
+  file for writing and may migrate it). It runs in an empty temporary Hermes
+  home with a 120 s limit and a process-tree kill on timeout; the throwaway is
+  deleted in every case, and it is skipped when the disk does not have room
+  for it above `statedb.min_free_gb`. It tries the 0.23.3+ entry point first
+  (`persistence_assembly.open_store_admin`), then the older one
+  (`hermes_state.SessionDB`). If it gives no answer the mirrored probe is used
+  as before, and if that cannot tell either, the question is asked as before.
+  `safe-update.log` says which one answered (`state.db compaction answer`:
+  `hermes-own`, `mirrored probe` or `unknown`, with the reason). To have the
+  verified copy to check, an attended run now makes it before the compaction
+  question; after a Y the compaction still gets its own, newer copy once Hermes
+  is closed, which replaces the first. `check` makes no copy (it would be
+  2 GB of disk for a read-only run), uses the mirrored probe, and when that is
+  unknown says "checked with Hermes' own code during the update" instead of
+  "could not tell whether compaction helps".
+- **The mirrored probe trusts Hermes 0.23.6** (and 0.23.4, 0.23.5 before it). A diff of
+  v0.23.4 against v0.23.5 found the four files behind
+  `fts_optimize_available()` (`persistence/sqlite/admin/_maintenance.py`,
+  `persistence/sqlite/_schema_ddl.py`, `persistence/sqlite/_schema.py`,
+  `persistence/core/admin.py`) byte-identical. A diff of v0.23.5 against
+  v0.23.6 found `_maintenance.py` and `hermes_cli/sessions_cmd.py`
+  byte-identical; `_schema.py` and `_schema_ddl.py` changed only outside the
+  FTS terms (schema 34: a data migration, new triggers and an index). Derived
+  `+N.g<sha>` builds, 0.23.7 and 0.24.0 stay unverified. This list is now only the
+  fallback.
+- **The "Newer tools" row no longer reads as missed work.** It said "(listed
+  only; Hermes updates them, Safe Update does not)". The tool versions it lists
+  are the ones Hermes pins in its own lock file; they change when a Hermes
+  release raises its pins. The row now ends "(pinned by Hermes 0.23.5; they
+  update when a Hermes release raises its pins, nothing to do)".
+- **The state.db row says what makes a compact database smaller.** When the
+  search index is already compact, the row now adds "compaction cannot shrink
+  a compact index; to make the file smaller, delete old sessions (hermes
+  sessions prune), then run hermes sessions optimize with Hermes closed"
+  (prune frees space inside the file; only optimize gives it back to the
+  disk). Safe Update itself never deletes sessions.
+
+### Fixed
+
+- **The release compare ignored `GITHUB_TOKEN`.** Safe Update's GitHub API
+  calls never sent a token, so with the anonymous limit used up the compare
+  failed ("GitHub could not compare it") even with a token set, and the log
+  had no HTTP status. Both fixed (see the token entry above).
+
+- **A zero count no longer turns a row red.** A bad word counted by `0`
+  (`0 missing-copy`, `0 errors`) or `no` (`no errors`) is good news; the
+  keyword colouring now skips it. `1 missing-copy`, `missing` and
+  `0 drift, 2 missing` stay red. The post-update hook row
+  `profile plugin copies in step (... 0 missing-copy ...)` was red for this.
+- **A Plugins row with only switched-off plugins is no longer red.** The row
+  `up to date; <name>: disabled, not updated` had no verdict, so the keyword
+  fallback matched "not updated". It now carries an explicit Good verdict.
+- **Other profiles' plugin notices ask Hermes before they warn.** For each
+  other profile that Hermes' end-of-update catalog notice names, Safe Update
+  runs `hermes -p <profile> plugins list --json` once and leaves out the
+  plugins that profile has switched off (a profile whose plugins are all off
+  adds nothing to the row). A profile that cannot be asked (bad name, error,
+  timeout) keeps the old text and the reason goes to the log.
+- **Switched-off plugins are no longer offered an update.** `hermes plugins
+  check-updates` reports `update=true` for plugins that are not enabled, so
+  Safe Update asked about them every run (and one that Hermes refuses without
+  a terminal gave a warning and a red Plugins row each time). Which plugins
+  are off now comes from Hermes itself, `hermes plugins list --json` (its own
+  rule: aliases and legacy names, model providers that are on without a list
+  entry, `memory.provider`), not from reading `config.yaml`. A plugin Hermes
+  does not count as enabled is never offered or applied, causes no warning or
+  attention mark (also not from the notice Hermes prints after a repair, which
+  names such plugins), and the Plugins row says `google,
+  hermes-mobile-app-connector: disabled, not updated`. One log line per such
+  plugin. If Hermes cannot answer, every plugin is offered as before and the
+  log says why; a plugin missing from its list counts as on.
+- **Skills Hermes skipped are no longer reported as updated.** When
+  `hermes skills update` kept a skill because you edited it (`Skipping: <name>
+  ... you have local edits`, `N skill(s) kept your local edits: a, b.`), the
+  Skills row said `updated`. It now names them: `reddit-reading: not updated,
+  you edited it (merge your edits, or hermes skills update <name> --force
+  overwrites them)`, and lists the skills that were updated next to them,
+  taken from Hermes' own `Updating: <name>` lines (checked against `Updated N
+  skill(s).`). Informational: not a warning, also when no name could be read.
+  If the update failed, the skills it kept are named in the red row too.
+- **A gateway that cannot be proven stopped no longer lets the offline hooks
+  run** (see `when: offline` above): a process list that failed was taken for
+  "no gateway", and a gateway alive by its `gateway_state.json` pid but not
+  classified as this install's was never stopped.
+- **Fewer gateways than were stopped.** When Safe Update stopped several
+  gateways (one per profile) and fewer run again afterwards, the card has a
+  `Gateways` row saying how many and naming the command for the others
+  (`hermes -p <profile> gateway start`); it is a row in an update, a problem
+  (exit 1) in `maintain`. On Windows `gateway start --all` brings every profile
+  back; on macOS and Linux a plain `gateway start` brings back one (not run
+  there).
+- **The pause-gate step no longer forgets that the gateway was stopped.** After
+  an offline stop (or the compaction's) a blocked pause gate used to overwrite
+  `GateStopped` and the Gateway card line.
+- **One warning, not two, when the offline hooks are skipped,** and Ctrl+C in
+  the middle of the gateway stop is not reported as "could not be stopped".
+- **The test fake process table lists a pid that exited and came back once**
+  (a re-added gateway used to show twice, which no real process list does).
+
+- **A plugin Hermes' notice names but the check found current is no longer
+  shown as an update.** At the end of `hermes update` (and of a repair) Hermes
+  lists catalog plugins whose installed commit differs from the catalog copy
+  in its checkout, and that copy can be older than the live catalog the plugin
+  check uses. On 2026-12-01 a repair showed "Hermes lists 2 plugin updates
+  from the new catalog: holographic, homeassistant (not checked by Safe
+  Update; apply: hermes plugins update <name> ...)" while both were current
+  (installed = live catalog latest). Such a name is now shown as "Hermes'
+  notice after the update names holographic, homeassistant, but the plugin
+  check earlier in this run found them current against the live catalog (the
+  catalog copy in Hermes' checkout pins another commit; nothing to do)",
+  without the attention mark when nothing else needs a look. After a repair
+  the note goes into the check's own Plugins row instead of a second row, and
+  each name is worded by what the earlier check knew: found current, updated
+  by Safe Update earlier in the run, checked and not current (with the
+  command), or not checked (with the command, as before). The row texts now
+  all write "Hermes' notice".
+- **A Hermes update that stopped before changing anything says so.** When
+  `hermes update` exits 1 with Hermes' own "No update was applied" (it could
+  not look up the release channel, or refused before its commit point), the
+  run now prints a STOP line with the reason and the headline reads "Hermes
+  stopped before changing anything: see STOP above." instead of "The update
+  needs attention: see RESULT above." On 2026-12-01 GitHub did not answer
+  Hermes' stable-tag query within its 60 s limit; the line now reads "Hermes
+  could not confirm the stable release in time (its query to the update
+  source timed out after 60 s), so it changed nothing. The update source or
+  the connection was slow: run Safe Update again". A refusal is named by Hermes'
+  own reason line (for example the downgrade guard or a syntax error in the
+  target). The new headline is used only when everything is back as it was
+  (gateway on the unchanged code, desktop build verified, no earlier update
+  left unfinished); otherwise the STOP line is still printed and the headline
+  keeps pointing at RESULT. The RESULT line and the exit code (1) are
+  unchanged.
+- **Hermes 0.23.6's failed-dependency warning has its own Not finished row.**
+  Hermes 0.23.6 can restart a paused gateway although the dependency sync for
+  the new code failed, and `hermes update` still exits 0. It prints "⚠ The
+  dependency sync for this code failed: a paused gateway that starts now may
+  run on the previous dependencies." (`hermes_cli/update_cmd_windows.py`).
+  The generic "⚠ <name> failed: <reason>" pattern already listed it, with the
+  trailing period; it is now a named wording in `contracts.go`, so the row
+  reads like the other owed-work rows and does not depend on the generic
+  pattern. It stays next to Hermes' own `'dependencies'` follow-up row: that
+  one says the sync is retried, this one that a gateway now runs on the
+  previous dependencies and needs `hermes gateway restart` after the retry.
+- **Offline hooks run one at a time, with a holder check after each.** A
+  gateway that comes back while hook 1 runs stops hook 2 and the ones after it
+  from starting (each gets a "skipped" row). A file that is open for a moment is
+  probed three times before it counts as a holder; a stopped gateway's pid left
+  in `gateway_state.json` is no holder.
+- **The run lock is claimed atomically, never stays live forever, and keeps
+  what a dead run owed.** The body is hard-linked into place, so it is never
+  seen empty; a lock that cannot be claimed or a dead one that cannot be
+  replaced stops the run with exit 4 (the text names the file). A lock of a
+  pid this user cannot open, of a reused pid, started before the last boot, or
+  with a pid beyond 32 bits or a `ct:` that is not a plain number is dead. The
+  restore after a killed maintenance first checks that nothing holds
+  `state.db`, does not reopen the desktop app on an unfinished update, and
+  leaves the gateway/desktop debt in the lock (or hands it to the run that
+  closes Hermes) instead of dropping it. A dead update's or repair's gateway
+  is put back by the next run that is not a check and can (an up-to-date run
+  included), and the text says "stays owed" where nothing can be started.
+- **A claim that replaces a second dead run's lock keeps that run's debt.**
+  The pre-flight's account of the dead lock it handled is used at the claim
+  only when the claim replaced that same lock (pid, start and `ct:` match). A
+  lock that a second run claimed and left behind (it stopped the gateway and
+  was killed in the gap before this run's claim) now hands over its own
+  gateway/desktop debt instead of having it dropped.
+- **A debt never strands a healthy gateway; the boot rule needs no `ct:`.**
+  What already runs pays its part of a dead lock's debt, a gateway the run
+  stopped itself is never held back by a debt, and a clean holder check clears
+  the suspicion of the killed hook. The boot rule applies only to a lock with
+  no `ct:` line (Go, the watchdog and the shared vectors; a clock step moves
+  the boot time, not `started`). Where creation times are not readable
+  (macOS, Linux) no live run lock is judged dead for that. `takeDead` judges
+  an unread moved lock again and puts back what is live; `Release` retries
+  sharing violations; a failed claim hands the dead lock's debt back; stray
+  `.tmp`/`.dead` files are swept; a debt more than a week old that cannot be
+  paid is given up.
+- **Replacing a dead run lock can no longer strand a live one.** Under many
+  concurrent claims on Windows, a claimer's rename of a dead lock could be
+  carried on by another claimer's open handle, so the first failed with
+  "changed while it was being replaced and could not be put back" (and,
+  rarely, two claimers both won). A live lock that had just replaced the
+  judged dead one could also be moved away and put back, leaving a gap in
+  which a third claimer published. The dead lock is now opened first with an
+  exclusive handle (read and delete, sharing reads only), its bytes are
+  compared with what was judged dead, and only then is it renamed through that
+  same handle; a lock that is not the judged one is left in place. Elsewhere
+  the file is read before the rename and the move counts as exact only for the
+  same inode. An exactly moved dead lock whose copy is already gone counts as
+  taken.
+
+### Dependencies
+
+- Updated direct modules: golang.org/x/sys v0.50.0 -> v0.51.0,
+  golang.org/x/term v0.48.0 -> v0.49.0, modernc.org/sqlite v1.62.0 -> v1.64.0.
+  The licence texts of every module in the binary were compared with the
+  module cache: only the sqlite `AUTHORS` file changed. `NOTICE` and
+  `docs/third-party.md` list the new versions.
+- Release binaries are built with Go 1.27.5 (the `toolchain` line in `go.mod`
+  moved from 1.26.11). `govulncheck` reports no vulnerabilities. CI uses
+  staticcheck 2026.2.2, which can read that Go version's export data.
+
+### Known limits
+
+- Hermes' own compaction check has answered "no work" in a real update
+  (Hermes 0.23.5, 2.0 GB database, 9.6 s). A "work" answer (an old index
+  layout that compaction would shrink) has only been tested with fakes: no
+  database at hand still had the old layout.
 
 ## [0.9.1] - 2026-11-19
 
@@ -1036,7 +1390,7 @@ First release. Replaces a set of personal Python scripts with one Go binary.
 
 Binaries are not code-signed.
 
-[Unreleased]: https://github.com/cloudn8ive/hermes-safe-update/compare/v0.9.1...HEAD
+[0.10.0]: https://github.com/cloudn8ive/hermes-safe-update/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/cloudn8ive/hermes-safe-update/compare/v0.5.0...v0.9.1
 [0.5.0]: https://github.com/cloudn8ive/hermes-safe-update/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/cloudn8ive/hermes-safe-update/compare/v0.3.0...v0.4.0

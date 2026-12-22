@@ -556,3 +556,49 @@ func TestDesktopRelaunchBadValueNamesTheLine(t *testing.T) {
 		t.Errorf("misspelt key: %v", err)
 	}
 }
+
+func TestOfflineHookIsAccepted(t *testing.T) {
+	dir := t.TempDir()
+	y := writeFile(t, dir, "safe-update.yaml", "hooks:\n  - name: \"archive\"\n    when: \"offline\"\n    run: [\"echo\", \"hi\"]\n")
+	cfg, err := Load(LoadOptions{YAMLPath: y, Getenv: noEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.HooksFor(HookOffline); len(got) != 1 || got[0].Name != "archive" || got[0].TimeoutS != DefaultOfflineHookTimeoutS {
+		t.Errorf("HooksFor(offline) = %+v", got)
+	}
+}
+
+func TestBadHookWhenListsAllFourValues(t *testing.T) {
+	dir := t.TempDir()
+	y := writeFile(t, dir, "safe-update.yaml", "hooks:\n  - name: \"x\"\n    when: \"sometime\"\n    run: [\"echo\"]\n")
+	_, err := Load(LoadOptions{YAMLPath: y, Getenv: noEnv})
+	if err == nil || !strings.Contains(err.Error(), "pre-close, offline, post-update, post-relaunch") {
+		t.Errorf("err = %v, want the four values listed", err)
+	}
+}
+
+// V4: an offline hook (state.db maintenance) gets 30 minutes when it names no
+// timeout_s; the other points keep 5. An explicit value always wins.
+func TestHookTimeoutDefaultPerPoint(t *testing.T) {
+	dir := t.TempDir()
+	y := writeFile(t, dir, "safe-update.yaml", `hooks:
+  - {name: "a", when: "offline", run: ["x"]}
+  - {name: "b", when: "offline", run: ["x"], timeout_s: 90}
+  - {name: "c", when: "post-update", run: ["x"]}
+  - {name: "d", when: "pre-close", run: ["x"]}
+  - {name: "e", when: "post-relaunch", run: ["x"]}
+`)
+	cfg, err := Load(LoadOptions{YAMLPath: y, Getenv: noEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int{1800, 90, 300, 300, 300} {
+		if got := cfg.Hooks[i].TimeoutS; got != want {
+			t.Errorf("hook %s: timeout_s = %d, want %d", cfg.Hooks[i].Name, got, want)
+		}
+	}
+	if DefaultOfflineHookTimeoutS != 1800 || DefaultHookTimeoutS != 300 {
+		t.Error("the documented defaults changed")
+	}
+}

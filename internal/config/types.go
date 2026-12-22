@@ -18,6 +18,7 @@ type File struct {
 	Settings  Settings  `yaml:"settings"`
 	Desktop   Desktop   `yaml:"desktop"`
 	Update    Update    `yaml:"update"`
+	GitHub    GitHub    `yaml:"github"`
 	Preflight Preflight `yaml:"preflight"`
 	Extras    Extras    `yaml:"extras"`
 	StateDB   StateDB   `yaml:"statedb"`
@@ -205,6 +206,17 @@ const (
 type Update struct {
 	Channel      string `yaml:"channel"`       // follow | stable | main
 	OlderRelease string `yaml:"older_release"` // wait | ask
+	// Target pins the run to one Hermes release tag ("v1.0.7"; "" = the
+	// newest release of the channel). --target beats it for one run.
+	Target string `yaml:"target"`
+}
+
+// GitHub configures Safe Update's own GitHub API calls.
+type GitHub struct {
+	// TokenFile names a file holding a GitHub token, used when neither
+	// GITHUB_TOKEN nor GH_TOKEN is set ("" = none). `~` and `$VAR`/`%VAR%`
+	// are expanded; a relative path is relative to safe-update.yaml.
+	TokenFile string `yaml:"token_file"`
 }
 
 // Pre-flight check modes (Preflight.ACLCheck, Preflight.ARM64Toolchain).
@@ -292,12 +304,27 @@ type HookWhen string
 
 const (
 	HookPreClose     HookWhen = "pre-close"
+	HookOffline      HookWhen = "offline"
 	HookPostUpdate   HookWhen = "post-update"
 	HookPostRelaunch HookWhen = "post-relaunch"
 )
 
 // DefaultHookTimeoutS applies when a hook has no timeout_s.
 const DefaultHookTimeoutS = 300
+
+// DefaultOfflineHookTimeoutS is the same for `when: offline` hooks. They do
+// state.db maintenance (archive, then `hermes sessions optimize`), which takes
+// minutes and up to half an hour on a large database; a timeout kills the hook
+// in the middle of a VACUUM, so the default is generous.
+const DefaultOfflineHookTimeoutS = 1800
+
+// DefaultTimeoutFor is the timeout_s a hook gets when it names none.
+func DefaultTimeoutFor(w HookWhen) int {
+	if w == HookOffline {
+		return DefaultOfflineHookTimeoutS
+	}
+	return DefaultHookTimeoutS
+}
 
 // Hook is a user command run at a fixed point of the flow. Its last output
 // line becomes its summary-card row; a non-zero exit is a WARN only.

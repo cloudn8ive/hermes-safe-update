@@ -35,7 +35,7 @@ func TestHookTimeoutKillsTheWholeTree(t *testing.T) {
 		Runner: runner, Procs: procs, Dir: "home",
 		Hooks: []config.Hook{{Name: "slow", When: config.HookPostUpdate, Run: []string{"hook.exe"}, TimeoutS: 1}},
 	}
-	out := h.Run(context.Background(), config.HookPostUpdate, nil)
+	out := h.Run(context.Background(), config.HookPostUpdate, nil, nil)
 	if !wired || len(out) != 1 || !out[0].TimedOut {
 		t.Fatalf("wired=%v out=%+v", wired, out)
 	}

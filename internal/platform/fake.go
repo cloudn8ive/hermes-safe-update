@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -73,7 +74,7 @@ func NewFakeProcs(procs ...Process) *FakeProcs {
 func (f *FakeProcs) Add(p Process) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.procs[p.PID]; !ok {
+	if !slices.Contains(f.order, p.PID) { // a pid that exited and came back is listed once
 		f.order = append(f.order, p.PID)
 	}
 	f.procs[p.PID] = p

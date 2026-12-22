@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"path"
 	"regexp"
@@ -347,17 +346,7 @@ func (m *Marker) readPid() (pid int, exists, ok bool) {
 // 2 s tolerance). A creation time we cannot read proves nothing against the
 // pid, so the process counts as the holder (never guess it away).
 func (m *Marker) identityLive(pid int, ct *float64) bool {
-	if pid <= 0 || !m.Procs.Alive(pid) {
-		return false
-	}
-	if ct == nil || m.Created == nil {
-		return true
-	}
-	actual, ok := m.Created(pid)
-	if !ok || actual.IsZero() {
-		return true
-	}
-	return math.Abs(float64(actual.UnixNano())/1e9-*ct) <= MarkerCreateTimeToleranceS
+	return identityAlive(m.Procs, m.Created, pid, ct)
 }
 
 // Holder returns the pid of a live process that holds the marker: the owner,

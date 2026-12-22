@@ -21,6 +21,10 @@ import (
 // errUpToDate ends a run early with exit 0 and the "up to date" card.
 var errUpToDate = errors.New("hermes is up to date")
 
+// errNothingToMaintain ends a maintain run before anything is closed: no
+// offline hook is configured and no session database could be compacted.
+var errNothingToMaintain = errors.New("nothing to maintain")
+
 // finallyTimeout bounds the clean-up work that runs after a cancel.
 const finallyTimeout = 5 * time.Minute
 
@@ -29,11 +33,14 @@ const finallyTimeout = 5 * time.Minute
 func NewRun(d Deps) *Run {
 	r := &Run{Deps: d}
 	r.defaults()
-	steps := timings.UpdateSteps(r.Config.Tunables.StepSeconds)
+	steps := timings.UpdateSteps(r.stepSeed())
 	kind := timings.KindUpdate
-	if r.Mode == ModeCheck {
+	switch r.Mode {
+	case ModeCheck:
 		steps = timings.CheckSteps(r.Config.Tunables.StepSeconds)
 		kind = timings.KindCheck
+	case ModeMaintain:
+		kind = timings.KindMaintain
 	}
 	var hist []timings.Record
 	if r.TimingsPath != "" {
@@ -45,7 +52,41 @@ func NewRun(d Deps) *Run {
 	}
 	r.Est = timings.NewEstimator(kind, steps, hist, r.Config.Tunables, r.Clock)
 	r.steps = steps
+	if r.Mode == ModeMaintain {
+		r.expectMaintainSteps()
+	}
 	return r
+}
+
+// stepSeed is tunables.step_seconds plus a seed for the offline hooks, which
+// the defaults leave out: the time they are allowed, at most half an hour.
+// The history replaces it after the first run. A key the user set wins.
+func (r *Run) stepSeed() map[string]int {
+	seed := map[string]int{}
+	for k, v := range r.Config.Tunables.StepSeconds {
+		seed[k] = v
+	}
+	if _, set := seed["hooks_offline"]; !set {
+		total := 0
+		for _, h := range r.Config.HooksFor(config.HookOffline) {
+			total += hookTimeoutS(h)
+		}
+		seed["hooks_offline"] = min(total, config.DefaultOfflineHookTimeoutS)
+	}
+	return seed
+}
+
+// maintainSkips are the steps of the update list a maintain run never runs.
+var maintainSkips = []string{"gateway_stop", "fetch", "pull", "pydeps", "frontend", "desktop", "package", "finalize", "verify", "settings", "hooks", "cleanup", "cua"}
+
+// expectMaintainSteps tells the estimator (and so the footer and the "about
+// N min" of the question) that the update-only steps will not run.
+func (r *Run) expectMaintainSteps() {
+	r.withEst(func(e *timings.Estimator) {
+		for _, k := range maintainSkips {
+			e.ExpectSkip(k, true)
+		}
+	})
 }
 
 func (r *Run) defaults() {
@@ -97,11 +138,11 @@ func Execute(ctx context.Context, r *Run, stages []Stage) (err error) {
 	r.defaults()
 	r.started = r.Clock.Now()
 	if r.Est != nil {
-		r.UI.Start(r.Title, r.steps, r.Est, r.Mode == ModeUpdate)
+		r.UI.Start(r.Title, r.steps, r.Est, r.Mode != ModeCheck)
 		r.uiStarted = true
 	}
 	r.Log.Info(logStarted, slog.Int("pid", os.Getpid()),
-		slog.Bool("check", r.Mode == ModeCheck), slog.Bool("unattended", r.Config.Run.Unattended))
+		slog.Bool("check", r.Mode == ModeCheck), slog.Bool("maintain", r.Mode == ModeMaintain), slog.Bool("unattended", r.Config.Run.Unattended))
 	if r.histErr != nil {
 		r.note("timing history unreadable (%v); estimates use defaults", r.histErr)
 	}
@@ -111,7 +152,8 @@ func Execute(ctx context.Context, r *Run, stages []Stage) (err error) {
 		}
 		err = r.finally(ctx, err)
 	}()
-	for _, s := range stages {
+	for i := 0; i < len(stages); i++ {
+		s := stages[i]
 		if s.Skip != nil && s.Skip(r) {
 			continue
 		}
@@ -131,8 +173,25 @@ func Execute(ctx context.Context, r *Run, stages []Stage) (err error) {
 			}
 			return err
 		}
+		if r.toMaintain {
+			// M on the up-to-date screen: what is left of the run is the
+			// maintain flow, from the process listing on.
+			r.toMaintain = false
+			stages = Flow(ModeMaintain)
+			i = stageIndex(stages, "procs") - 1
+		}
 	}
 	return nil
+}
+
+// stageIndex is the position of the stage with key in stages (0 if absent).
+func stageIndex(stages []Stage, key string) int {
+	for i, s := range stages {
+		if s.Key == key {
+			return i
+		}
+	}
+	return 0
 }
 
 // finally runs once, whatever happened.
@@ -159,14 +218,36 @@ func (r *Run) finally(ctx context.Context, err error) error {
 	}
 	if r.Facts.GateStopped {
 		r.ensureGatewayRunning(fctx)
+		r.checkGateLineAfterRestart(fctx, err)
 	} else {
 		r.rescueGateway(fctx)
 	}
+	// Everything this run closed or stopped is back (or said not to be): the
+	// run lock goes last, so nothing that honours it restarts a gateway before.
+	r.releaseRunLock()
 	// A Hermes update that was cut short may have switched a plugin off too:
 	// the guard looks (report only; nobody is asked inside finally).
 	r.runGuard(fctx, false)
 
 	switch {
+	case errors.Is(err, errNothingToMaintain):
+		err = nil
+		r.complete(true)
+		why := "no offline hook is configured (safe-update.yaml, hooks: when: offline) and no session database can be compacted in this run"
+		switch sd := r.Facts.SD; {
+		case sd.Declined:
+			why = "no offline hook is configured (safe-update.yaml, hooks: when: offline) and the compaction was declined"
+		case sd.Why != "" && len(sd.Big) > 0:
+			why = "no offline hook is configured (safe-update.yaml, hooks: when: offline) and " + sd.Why
+		}
+		r.summary(ui.Card{OK: ptr(true), Headline: "Nothing to maintain; Hermes was left running", Rows: []ui.Row{
+			{Key: "Why", Value: why},
+			{Key: "Log", Value: r.LogPath}}})
+	case (errors.Is(err, apperr.ErrCancelled) || errors.Is(err, context.Canceled)) && r.Facts.Closed && r.Mode == ModeMaintain:
+		// Ctrl+C after Hermes was closed: the deferred steps above reopened
+		// it and restarted the gateway. A hook may have changed the database.
+		r.complete(false)
+		r.summary(r.maintainInterruptedCard())
 	case errors.Is(err, errUpToDate):
 		err = nil
 		r.complete(true)
@@ -192,7 +273,11 @@ func (r *Run) finally(ctx context.Context, err error) error {
 		}
 	case (errors.Is(err, apperr.ErrCancelled) || errors.Is(err, context.Canceled)) && !r.Facts.Closed:
 		r.complete(false)
-		r.summary(ui.Card{OK: ptr(false), Headline: "Update cancelled. Nothing was changed; Hermes was left running.",
+		headline := "Update cancelled. Nothing was changed; Hermes was left running."
+		if r.Mode == ModeMaintain {
+			headline = "Maintenance cancelled. Nothing was changed; Hermes was left running."
+		}
+		r.summary(ui.Card{OK: ptr(false), Headline: headline,
 			Rows: []ui.Row{{Key: "Log", Value: r.LogPath}}})
 	case errors.Is(err, apperr.ErrUpdateProblem) && !r.summaryShown:
 		// interrupted during the update: still show what happened

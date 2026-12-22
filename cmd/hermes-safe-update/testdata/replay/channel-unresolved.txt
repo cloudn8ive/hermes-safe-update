@@ -4,6 +4,8 @@ disk free: 41.7 GB (enough)
 checkout: clean
 version: 5d41402 (gateway on 5d41402abc)
 Using the stable channel (Hermes' default for this checkout); asking Hermes whether a release is waiting.
+update --check attempt 1 of 2 failed: GitHub did not answer in time or could not be reached (rc=1): → Update channel: stable | ✗ Could not resolve the stable source channel: Connection to api.github.com failed (timed out) — check your connection, firewall or proxy.; asking Hermes again in 0:20
+update --check attempt 2 of 2 failed too (rc=1)
 update --check (rc=1): → Update channel: stable | ✗ Could not resolve the stable source channel: Connection to api.github.com failed (timed out) — check your connection, firewall or proxy.
 STOP Hermes could not resolve the stable release: Connection to api.github.com failed (timed out) — check your connection, firewall or proxy. Nothing was changed. Try again later, or set update.channel: main to follow main instead.
 hermes-safe-update: pre-flight stopped the update; nothing was changed: Hermes could not resolve the stable release: Connection to api.github.com failed (timed out) — check your connection, firewall or proxy

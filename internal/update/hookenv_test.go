@@ -200,7 +200,7 @@ func TestHookEnvReachesARealProcess(t *testing.T) {
 		}
 	}
 	// and the same command through ExecHooks.Run reports success
-	outs := hooks.Run(context.Background(), config.HookPostUpdate, r.hookEnv(config.HookPostUpdate, "verified"))
+	outs := hooks.Run(context.Background(), config.HookPostUpdate, r.hookEnv(config.HookPostUpdate, "verified"), nil)
 	if len(outs) != 1 || outs[0].ExitCode != 0 || outs[0].TimedOut {
 		t.Errorf("ExecHooks.Run = %+v", outs)
 	}

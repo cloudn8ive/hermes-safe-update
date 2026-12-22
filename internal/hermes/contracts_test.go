@@ -270,6 +270,28 @@ func TestContractOwedFixture(t *testing.T) {
 	}
 }
 
+// Hermes v0.23.6 (update_cmd_windows.py:1604): a paused gateway is restarted
+// although the dependency sync for the new code failed. `hermes update` still
+// exits 0. The 'dependencies' follow-up says the sync is retried; the new line
+// says a gateway now runs on the previous dependencies and needs a restart
+// after that retry, so both stay rows.
+func TestContractDepsPreviousFixture(t *testing.T) {
+	out := readFixture(t, "update-deps-previous.txt")
+	want := []string{
+		"Update follow-up 'dependencies': uv sync exited 1 (dependencies not installed yet — the next launch retries)",
+		"The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies",
+	}
+	for name, text := range map[string]string{"LF": out, "CRLF": strings.ReplaceAll(out, "\n", "\r\n")} {
+		var got []string
+		for _, u := range UnfinishedSteps(text) {
+			got = append(got, u.String())
+		}
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: got\n  %s\nwant\n  %s", name, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	}
+}
+
 func TestParseOwedWordings(t *testing.T) {
 	cases := []struct {
 		line string
@@ -281,7 +303,10 @@ func TestParseOwedWordings(t *testing.T) {
 		{"  ⚠ Skipped rebuilding the desktop app: this update is running inside it (pid 7),", "Skipped rebuilding the desktop app: this update is running inside it (pid 7)"},
 		{"  ⚠ Node dependencies failed: npm exited 1", "Node dependencies failed: npm exited 1"},
 		{"  ⚠ web UI build failed: python.exe -I -S -c import ctypes, subprocess", "web UI build failed: command details in the log"},
+		// v0.23.6 update_cmd_windows.py:1604 (_resume_unless_torn)
+		{"  ⚠ The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies.\r", "The dependency sync for this code failed: a paused gateway that starts now may run on the previous dependencies"},
 		// not owed work
+		{"    Run `hermes update` again to finish it, then `hermes gateway restart` to load them.", ""},
 		{"  ✓ Building desktop packaged app", ""},
 		{"Gateway restart is not owed", ""},
 		{"  ⚠ Update follow-up 'build' did not finish: web UI build failed: x (retries it)", ""}, // ParseUnfinished's line
@@ -339,5 +364,76 @@ func TestContractFleetFollowupFixture(t *testing.T) {
 	}
 	if want := "fetch pull frontend finalize restart"; strings.Join(steps, " ") != want {
 		t.Errorf("steps = %v, want %s", steps, want)
+	}
+}
+
+// `hermes skills update` of 2026-12-09 (CRLF): the skill it skipped for local
+// edits is named on two lines; the second line also says what overwrites.
+func TestSkillsKeptFixtures(t *testing.T) {
+	real := "Skipping: reddit-reading \u2014 you have local edits (update would overwrite them).\r\n" +
+		"1 skill(s) kept your local edits: reddit-reading.\r\n" +
+		"Overwrite with: hermes skills update <name> --force\r\n"
+	cases := []struct {
+		name, out string
+		want      []string
+	}{
+		{"real output (CRLF)", real, []string{"reddit-reading"}},
+		{"footer only, several", "2 skill(s) kept your local edits: a, b.\n", []string{"a", "b"}},
+		{"skipping lines only", "Skipping: a \u2014 you have local edits (x).\nSkipping: b \u2014 you have local edits (x).\n", []string{"a", "b"}},
+		{"updated, none kept", "Updating: demo-skill\nUpdated 1 skill(s).\n", nil},
+	}
+	for _, c := range cases {
+		got := SkillsKept(c.out)
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: SkillsKept = %q, want %q", c.name, got, c.want)
+		}
+	}
+	if !strings.Contains(real, SkillsKeptEdits) {
+		t.Error("SkillsKeptEdits no longer matches the real output")
+	}
+}
+
+// `hermes plugins list --json` (hermes_cli/plugins_cmd_listing.py cmd_list,
+// keys name, status, version, description, source, removed; status from
+// _plugin_status: "enabled", "disabled" or "not enabled"). A launcher notice
+// may precede the list.
+func TestParsePluginListFixture(t *testing.T) {
+	const real = "Hermes notice\n[\n  {\n    \"name\": \"google\",\n    \"status\": \"disabled\",\n    \"version\": \"1.0.0\",\n    \"description\": \"Google\",\n    \"source\": \"catalog:community@0123abcd\",\n    \"removed\": null\n  },\n" +
+		"  {\n    \"name\": \"memory-demo\",\n    \"status\": \"enabled\",\n    \"version\": \"\",\n    \"description\": \"\",\n    \"source\": \"user\",\n    \"removed\": null\n  },\n" +
+		"  {\n    \"name\": \"idle\",\n    \"status\": \"not enabled\",\n    \"version\": \"\",\n    \"description\": \"\",\n    \"source\": \"bundled\",\n    \"removed\": null\n  }\n]\n"
+	rows, err := ParsePluginList(real)
+	if err != nil || len(rows) != 3 || rows[0] != (PluginListRow{"google", PluginStatusDisabled}) ||
+		rows[1] != (PluginListRow{"memory-demo", PluginStatusEnabled}) || rows[2] != (PluginListRow{"idle", PluginStatusNot}) {
+		t.Fatalf("rows = %+v, err = %v", rows, err)
+	}
+	for _, bad := range []string{"", "no list here", `[{"name": "x"}]`, `[{"status": "enabled"}]`, `{"name": "x"}`} {
+		if _, err := ParsePluginList(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+	if got := strings.Join(PluginsListArgv, " "); got != "plugins list --json" {
+		t.Errorf("argv = %s", got)
+	}
+}
+
+// do_update of skills_hub.py: "Updating: <name>" before each try, then
+// "Updated N skill(s)."; a skipped skill gets "Skipping: ..." instead.
+func TestSkillsUpdatedFixtures(t *testing.T) {
+	for _, c := range []struct {
+		name, out string
+		want      []string
+		ok        bool
+	}{
+		{"all updated (CRLF)", "Updating: a\r\nUpdating: b\r\nUpdated 2 skill(s).\r\n", []string{"a", "b"}, true},
+		{"one kept", "Skipping: x \u2014 you have local edits (update would overwrite them).\nUpdating: a\nUpdated 1 skill(s).\n1 skill(s) kept your local edits: x.\n", []string{"a"}, true},
+		{"none updated", "Skipping: x \u2014 you have local edits (y).\n1 skill(s) kept your local edits: x.\n", nil, true},
+		{"one failed: count short", "Updating: a\nUpdating: b\nUpdated 1 skill(s).\nNot updated: b (see the messages above).\n", nil, false},
+		{"no Updated line but names", "Updating: a\n", nil, false},
+		{"nothing", "No updates available.\n", nil, true},
+	} {
+		got, ok := SkillsUpdated(c.out)
+		if ok != c.ok || strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: SkillsUpdated = %q, %v; want %q, %v", c.name, got, ok, c.want, c.ok)
+		}
 	}
 }

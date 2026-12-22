@@ -15,6 +15,7 @@ import (
 	"github.com/cloudn8ive/hermes-safe-update/internal/execx"
 	"github.com/cloudn8ive/hermes-safe-update/internal/extras"
 	"github.com/cloudn8ive/hermes-safe-update/internal/gc"
+	"github.com/cloudn8ive/hermes-safe-update/internal/ghauth"
 	"github.com/cloudn8ive/hermes-safe-update/internal/hermes"
 	"github.com/cloudn8ive/hermes-safe-update/internal/mirror"
 	"github.com/cloudn8ive/hermes-safe-update/internal/platform"
@@ -87,6 +88,7 @@ func wireInstall(cfg *config.Config, env *environment, log *slog.Logger, route *
 		d.Repo = &hermes.GitRepo{Git: in.Git, Checkout: in.Checkout, Run: r}
 		d.Verifier = &hermes.CLIVerifier{Launcher: in.Launcher, Run: r}
 		d.Marker = &hermes.Marker{Home: in.Home, Pid: os.Getpid(), Procs: p.Procs, Now: env.now, Created: env.processCreated()}
+		d.RunLock = &hermes.RunLock{Home: in.Home, Pid: os.Getpid(), Procs: p.Procs, Now: env.now, Created: env.runLockCreated(), Boot: env.systemBoot()}
 		d.Receipts = &hermes.ReceiptReader{Home: in.Home, Procs: p.Procs, Created: env.processCreated()}
 		d.GC = gc.New(gc.Deps{Runner: r, Python: in.Python, PythonNow: managedPython, Home: in.Home, Checkout: in.Checkout, Applicable: p.OS == "windows"})
 		d.CUA = cua.New(cua.Deps{Runner: r, Launcher: in.Launcher, Autostart: p.Autostart, Home: in.Home,
@@ -131,12 +133,39 @@ func newMirror(cfg *config.Config, env *environment, in hermes.Install, log *slo
 		Out:     func(s string) { fmt.Fprintln(env.stdout, s) },
 		APIBase: env.apiBase,
 		Now:     env.now,
+		Auth:    env.gitHubAuth(cfg, in.Home, log),
 	}
 	if env.sleep != nil {
 		d.Sleep = func(ctx context.Context, dur time.Duration) { _ = env.sleep(ctx, dur) }
 	}
 	return mirror.New(d)
 }
+
+// gitHubAuth resolves the optional GitHub token once per process (env
+// GITHUB_TOKEN, env GH_TOKEN, then github.token_file) and logs where it came
+// from, never the token. No API base (tests without a fake GitHub) = none.
+func (env *environment) gitHubAuth(cfg *config.Config, home string, log *slog.Logger) *ghauth.Client {
+	if env.apiBase == "" {
+		return nil
+	}
+	if env.ghAuth != nil {
+		return env.ghAuth
+	}
+	file := config.ExpandPath(cfg.GitHub.TokenFile, userHome(), env.getenv)
+	dir := home
+	if cfg.Sources.YAML != "" {
+		dir = filepath.Dir(cfg.Sources.YAML)
+	}
+	tok, notes := ghauth.Resolve(ghauth.Options{Getenv: env.getenv, File: ghauth.ExpandFile(file, dir), OthersCanRead: env.othersCanRead})
+	for _, n := range notes {
+		log.Warn(n)
+	}
+	log.Info("token: " + tok.Source())
+	env.ghAuth = ghauth.NewClient(tok, func(s string) { log.Warn(s) })
+	return env.ghAuth
+}
+
+// ---- run flow ----
 
 // runFlow is the handler of `run`, `repair` and `check`.
 func runFlow(mode update.Mode, repair bool) func(context.Context, options, *config.Config, *environment, *slog.Logger) error {
@@ -159,9 +188,19 @@ func runFlow(mode update.Mode, repair bool) func(context.Context, options, *conf
 		route := &hermes.LauncherRoute{}
 		loc := newLocator(cfg, env)
 		loc.AllowDirect = true
+		// A token from github.token_file is also given to
+		// Hermes' own `update --check` (GITHUB_TOKEN in its environment
+		// only), so Hermes' release check is not anonymous. `hermes update`
+		// itself never gets the file token: it respawns gateways that would
+		// keep it.
+		gh := env.gitHubAuth(cfg, home, log)
+		if gh.FromFile() {
+			log.Info("token: " + gh.Source() + " (also given to Hermes' own `update --check` as GITHUB_TOKEN; not to `hermes update`)")
+		}
 		d := update.Deps{
 			Config: cfg, Platform: env.platform, Runner: route.Wrap(env.run()), Log: log, UI: r, Clock: env.clock, Sleep: env.sleep,
-			Locator: loc, Wire: wireInstall(cfg, env, log, route), Route: route, Mode: mode, Repair: repair, SelfPID: env.selfPID, Getenv: env.getenv, Created: env.processCreated(),
+			HermesEnv: gh.HermesEnv,
+			Locator:   loc, Wire: wireInstall(cfg, env, log, route), Route: route, Mode: mode, Repair: repair, SelfPID: env.selfPID, Getenv: env.getenv, Created: env.processCreated(), CreateTimeReadable: env.created == nil && platform.CreateTimeReadable,
 			TimingsPath: filepath.Join(home, "logs", "safe-update-timings.json"),
 			LogPath:     filepath.Join(home, "logs", "safe-update.log"),
 		}

@@ -301,10 +301,13 @@ func TestCatalogNoticeNamesWhatTheProbeDidNotOffer(t *testing.T) {
 		t.Error("asked about a plugin only the notice named")
 	}
 	c := lastCard(t, cards)
-	wantRow(t, c, "Plugins", "1 of 1 updated: memory-demo", "Hermes's notice after the update also lists notes-demo, which the check did not offer",
+	wantRow(t, c, "Plugins", "1 of 1 updated: memory-demo", "Hermes' notice after the update also lists notes-demo, which the check did not offer",
 		"apply: hermes plugins update <name>", "Hermes also lists 1 update in work: other-demo")
 }
 
+// The probe found memory-demo current against the live catalog, but Hermes'
+// notice (which compares with the older catalog copy in its checkout) names
+// it: the row stays "up to date" and says there is nothing to do.
 func TestCatalogNoticeWhenTheProbeFoundNothing(t *testing.T) {
 	h, s, cards := noticeHarness(t, noticeThisProfile)
 	s.plugins = xPluginsCurrent
@@ -312,9 +315,144 @@ func TestCatalogNoticeWhenTheProbeFoundNothing(t *testing.T) {
 	if err := h.run(); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	r := wantRow(t, lastCard(t, cards), "Plugins", "Hermes's notice after the update also lists memory-demo", "which the check did not offer")
-	if strings.Contains(r.Value, "up to date") || r.Verdict == nil || *r.Verdict != ui.VerdictAttention {
-		t.Errorf("row %+v says up to date next to a notice", r)
+	r := wantRow(t, lastCard(t, cards), "Plugins", "up to date", "Hermes' notice after the update names memory-demo",
+		"this run's plugin check found it current against the live catalog", "nothing to do")
+	if strings.Contains(r.Value, "which the check did not offer") || strings.Contains(r.Value, "apply:") || r.Verdict != nil {
+		t.Errorf("row %+v asks for action on a plugin the check found current", r)
+	}
+}
+
+// A notice name the check did not find current still gets the command.
+func TestCatalogNoticeMixesCurrentAndUnknownNames(t *testing.T) {
+	notice := "  → 2 plugin update(s) from the new catalog in this profile: memory-demo, notes-demo\n    apply: hermes plugins update   (or turn on: hermes plugins auto-update on)\n"
+	h, s, cards := noticeHarness(t, notice)
+	s.plugins = xPluginsCurrent
+	h.con.Keys = []platform.Key{key('y')}
+	if err := h.run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	r := wantRow(t, lastCard(t, cards), "Plugins", "names memory-demo, but this run's plugin check found it current",
+		"Hermes' notice after the update also lists notes-demo, which the check did not offer", "apply: hermes plugins update <name>")
+	if r.Verdict == nil || *r.Verdict != ui.VerdictAttention {
+		t.Errorf("row %+v: notes-demo still needs a look", r)
+	}
+}
+
+// Two current names read "them"; another profile's notice next to them keeps
+// the attention mark (it still has something to apply).
+func TestCatalogNoticeCurrentNamesPluralAndOtherProfile(t *testing.T) {
+	plugins := `[{"name": "memory-demo", "class": "catalog", "current": "01", "latest": "01", "update_available": false, "needs_fixing": null, "reason": ""},
+	{"name": "notes-demo", "class": "catalog", "current": "02", "latest": "02", "update_available": false, "needs_fixing": null, "reason": ""}]`
+	for _, c := range []struct {
+		name, notice string
+		attention    bool
+	}{
+		{"this profile only", "  → 2 plugin update(s) from the new catalog in this profile: memory-demo, notes-demo\n", false},
+		{"and another profile", "  → 2 plugin update(s) from the new catalog in this profile: memory-demo, notes-demo\n  → 1 plugin update(s) from the new catalog in work: other-demo\n", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, s, cards := noticeHarness(t, c.notice)
+			s.plugins = plugins
+			h.con.Keys = []platform.Key{key('y')}
+			if err := h.run(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			r := wantRow(t, lastCard(t, cards), "Plugins", "names memory-demo, notes-demo, but this run's plugin check found them current")
+			if got := r.Verdict != nil && *r.Verdict == ui.VerdictAttention; got != c.attention {
+				t.Errorf("attention = %v, want %v (%q)", got, c.attention, r.Value)
+			}
+		})
+	}
+}
+
+// Only a row the check calls current with both versions known and equal
+// counts as current.
+func TestNotePluginsCurrentNeedsAKnownEqualVersion(t *testing.T) {
+	s := func(v string) *string { return &v }
+	b := func(v bool) *bool { return &v }
+	fix := "x"
+	rows := []hermes.PluginRow{
+		{Name: "ok", Current: s("a"), Latest: s("a"), Update: b(false)},
+		{Name: "differs", Current: s("a"), Latest: s("b"), Update: b(false)},
+		{Name: "no-latest", Current: s("a"), Update: b(false)},
+		{Name: "empty", Current: s(""), Latest: s(""), Update: b(false)},
+		{Name: "no-flag", Current: s("a"), Latest: s("a")},
+		{Name: "fixing", Current: s("a"), Latest: s("a"), Update: b(false), NeedsFixing: &fix},
+		{Name: "update", Current: s("a"), Latest: s("b"), Update: b(true)},
+	}
+	r := &Run{}
+	r.notePluginsCurrent(rows, nil)
+	for _, row := range rows {
+		if got := r.pluginsCurrent[row.Name]; got != (row.Name == "ok") {
+			t.Errorf("%s: current = %v", row.Name, got)
+		}
+		if !r.pluginsSeen[row.Name] {
+			t.Errorf("%s: not recorded as seen", row.Name)
+		}
+	}
+}
+
+// The repair path of 12-01: Hermes was up to date, so the plugin check ran
+// before R; the notice printed by the repair named plugins that check had
+// found current. The note goes into that check's Plugins row (no second
+// row), worded by what the check knew about each name.
+func TestCatalogNoticeAfterRepairUsesTheEarlierCheck(t *testing.T) {
+	two := "  → 2 plugin update(s) from the new catalog in this profile: memory-demo, notes-demo\n"
+	for _, c := range []struct {
+		name, plugins, notice string
+		keys                  []platform.Key
+		want, not             []string
+		verdict               *ui.Verdict
+	}{
+		{"all current", xPluginsCurrent, noticeThisProfile, []platform.Key{key('r')},
+			[]string{"up to date; Hermes' notice after the update names memory-demo, but the plugin check earlier in this run found it current against the live catalog", "nothing to do"},
+			[]string{"not checked by Safe Update", "Hermes lists"}, nil},
+		{"one current, one not checked", xPluginsCurrent, two, []platform.Key{key('r')},
+			[]string{"names memory-demo, but the plugin check earlier in this run found it current", "Hermes lists 1 plugin update from the new catalog: notes-demo", "not checked by Safe Update"},
+			[]string{"Hermes lists 2"}, ptr(ui.VerdictAttention)},
+		{"offered and skipped", xPluginsUpdate, noticeThisProfile, []platform.Key{key('n'), key('r')},
+			[]string{"skipped: memory-demo", "names memory-demo, which the plugin check earlier in this run did not find current (apply: hermes plugins update <name>)"},
+			[]string{"not checked by Safe Update", "found it current"}, ptr(ui.VerdictAttention)},
+		{"updated before the repair", xPluginsUpdate, noticeThisProfile, []platform.Key{key('y'), key('r')},
+			[]string{"1 of 1 updated: memory-demo", "names memory-demo, which Safe Update updated earlier in this run (nothing to do)"},
+			[]string{"not checked by Safe Update", "did not find it current"}, ptr(ui.VerdictGood)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, s, cards := extrasHarness(t)
+			s.plugins, s.skills = c.plugins, xSkillsCurrent
+			h.onUpdate(0, "→ Fetching updates\n✓ Update complete!\n"+c.notice, true)
+			h.con.Keys = c.keys
+			if err := h.run(); err != nil {
+				t.Fatalf("run: %v\n%s", err, h.output())
+			}
+			card := lastCard(t, cards)
+			if !strings.Contains(card.Headline, "Repair finished") {
+				t.Fatalf("headline %q\n%s", card.Headline, h.output())
+			}
+			var rows []ui.Row
+			for _, r := range card.Rows {
+				if strings.HasPrefix(r.Key, "Plugin") {
+					rows = append(rows, r)
+				}
+			}
+			if len(rows) != 1 || rows[0].Key != "Plugins" {
+				t.Fatalf("want one Plugins row, got %+v", rows)
+			}
+			row := rows[0]
+			for _, w := range c.want {
+				if !strings.Contains(row.Value, w) {
+					t.Errorf("row %q lacks %q", row.Value, w)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(row.Value, n) {
+					t.Errorf("row %q has %q", row.Value, n)
+				}
+			}
+			if (row.Verdict == nil) != (c.verdict == nil) || (row.Verdict != nil && *row.Verdict != *c.verdict) {
+				t.Errorf("verdict = %v, want %v", row.Verdict, c.verdict)
+			}
+		})
 	}
 }
 

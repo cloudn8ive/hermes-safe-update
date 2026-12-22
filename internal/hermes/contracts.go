@@ -22,6 +22,14 @@ import (
 // MarkerFile is the update-in-progress marker in HERMES_HOME: "<pid>\n<epoch>\n".
 const MarkerFile = ".hermes-update-in-progress"
 
+// RunLockFile is Safe Update's own run lock in HERMES_HOME (not a Hermes
+// file: Hermes never reads it). It is there from the moment a run starts to
+// close Hermes until the run has put everything back, in every kind of run
+// that closes Hermes. An external supervisor that restarts the gateway (a
+// watchdog script, a scheduled task) should leave the gateway alone while a
+// live process holds it. See docs/design.md.
+const RunLockFile = ".hermes-safe-update-run"
+
 // MarkerStaleAfterS is when Hermes treats the marker as stale.
 const MarkerStaleAfterS = 20 * 60
 
@@ -142,6 +150,103 @@ func ConcurrentUpdateNote(rc int, out string) string {
 		return "Hermes could not lock the install for the update: " + strings.TrimRight(strings.TrimSpace(m[1]), ".")
 	}
 	return "Hermes refused to start the update: another update or Hermes instance holds the install. Wait for it to finish, then run Safe Update again"
+}
+
+var (
+	// ChannelUnresolvedRe: "✗ Could not resolve the stable source channel:
+	// <exc>. No update was applied." (update_cmd_check.py, exit 1): Hermes
+	// could not look up the channel's target (a GitHub query failed or timed
+	// out) and stopped before changing anything.
+	ChannelUnresolvedRe = regexp.MustCompile(`Could not resolve the ([a-z0-9][a-z0-9-]*) source channel: ([^\r\n]*?)\.? No update was applied\.`)
+	// RefusedUnchangedMarker follows the reason line when Hermes refuses an
+	// update before its commit point (update_cmd.py
+	// _refuse_before_commit_point, exit 1).
+	RefusedUnchangedMarker = "No update was applied; your install is unchanged."
+	timedOutAfterRe        = regexp.MustCompile(`timed out after (\d+(?:\.\d+)?) seconds`)
+)
+
+// gitHubNetworkRes match the wording of a GitHub timeout or connect failure
+// in Hermes' `update --check` output: its own git query timing out
+// ("Command '['git', ..., 'ls-remote', ...]' timed out after 60 seconds",
+// subprocess.TimeoutExpired), git's curl failures ("Failed to connect to
+// github.com port 443", "Could not resolve host: github.com") and Hermes'
+// own API wording ("Connection to api.github.com failed (timed out)"). A rate
+// limit, a missing tag or any other refusal is not a network failure.
+var gitHubNetworkRes = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)'git'.*'(?:ls-remote|fetch)'.*timed out after \d+(?:\.\d+)? seconds`),
+	regexp.MustCompile(`(?i)\bgit\b[^\r\n]*\b(?:ls-remote|fetch)\b[^\r\n]*timed out after \d+(?:\.\d+)? seconds`),
+	regexp.MustCompile(`(?i)Failed to connect to (?:api\.)?github\.com`),
+	regexp.MustCompile(`(?i)Could not resolve host:? (?:api\.)?github\.com`),
+	regexp.MustCompile(`(?i)Connection to (?:api\.)?github\.com failed`),
+}
+
+// GitHubNetworkFailure reports whether a failed `hermes update --check`
+// failed because GitHub could not be reached in time (a transient stall
+// worth one more try), as opposed to any other reason.
+func GitHubNetworkFailure(out string) bool {
+	for _, re := range gitHubNetworkRes {
+		if re.MatchString(out) {
+			return true
+		}
+	}
+	return false
+}
+
+// NotAppliedNote explains an exit code 1 of `hermes update` that Hermes
+// itself says changed nothing ("" when the output does not say so). The text
+// is one sentence for a STOP line.
+func NotAppliedNote(rc int, out string) string {
+	if rc != 1 {
+		return ""
+	}
+	if m := ChannelUnresolvedRe.FindStringSubmatch(out); m != nil {
+		channel, why := m[1], strings.TrimRight(strings.TrimSpace(m[2]), ".")
+		if t := timedOutAfterRe.FindStringSubmatch(why); t != nil {
+			return fmt.Sprintf("Hermes could not confirm the %s release in time (its query to the update source timed out after %s s), so it changed nothing. The update source or the connection was slow: run Safe Update again", channel, t[1])
+		}
+		if r := []rune(why); len(r) > 400 {
+			why = string(r[:400]) + "..."
+		}
+		if why == "" {
+			why = "no reason given"
+		}
+		advice := "Run Safe Update again; if it keeps failing, the reason above says what Hermes needs"
+		if strings.Contains(why, "rate limit") {
+			advice = "Run Safe Update again once the limit resets"
+		}
+		return fmt.Sprintf("Hermes could not look up the %s release (%s), so it changed nothing. %s", channel, why, advice)
+	}
+	if i := strings.Index(out, RefusedUnchangedMarker); i >= 0 {
+		// The reason is Hermes' "✗ ..." line before the marker; the lines
+		// after it are detail (a docs link, a path, a compiler message).
+		lines := strings.Split(strings.ReplaceAll(out[:i], "\r\n", "\n"), "\n")
+		reason := ""
+		for j := len(lines) - 1; j >= 0; j-- {
+			s := strings.TrimSpace(lines[j])
+			if !strings.HasPrefix(s, "✗") {
+				continue
+			}
+			reason = strings.TrimSpace(strings.TrimLeft(s, "✗\uFE0F "))
+			if strings.HasSuffix(reason, ":") {
+				// "... syntax error in a critical file:" names the file next
+				for _, next := range lines[j+1:] {
+					if n := strings.TrimSpace(next); n != "" {
+						reason += " " + n
+						break
+					}
+				}
+			}
+			break
+		}
+		if r := []rune(reason); len(r) > 300 {
+			reason = string(r[:300]) + "..."
+		}
+		if reason == "" {
+			return "Hermes refused the update before changing anything (see the log for its reason); your install is unchanged"
+		}
+		return "Hermes refused the update before changing anything: " + strings.TrimRight(reason, ".") + "; your install is unchanged"
+	}
+	return ""
 }
 
 // ---- pre-flight probes (Safe Update v0.4.0) ----
@@ -372,6 +477,10 @@ var (
 		{regexp.MustCompile(`^[ 	]*⚠[ 	]*Gateway restart still owed:[ 	]*(.*?)[ 	\r]*$`), "Gateway restart still owed"},
 		{regexp.MustCompile(`^[ 	]*⚠[ 	]*Interrupted after the code was updated:[ 	]*(.*?)[ 	\r]*$`), "Interrupted after the code was updated"},
 		{regexp.MustCompile(`^[ 	]*⚠[ 	]*Skipped rebuilding the desktop app:[ 	]*(.*?)[ 	\r]*$`), "Skipped rebuilding the desktop app"},
+		// v0.23.6 update_cmd_windows.py:1604 (_resume_unless_torn): a paused
+		// gateway restarts on the previous dependencies. stepFailedRe would also
+		// take it; this entry pins the wording and trims the period.
+		{regexp.MustCompile(`^[ 	]*⚠[ 	]*The dependency sync for this code failed:[ 	]*(.*?)[ 	\r]*$`), "The dependency sync for this code failed"},
 	}
 	// stepFailedRe is source_build.py's "  ⚠ <name> failed: <reason>" (one line
 	// per product that did not build; names have no colon).
@@ -381,7 +490,8 @@ var (
 // ParseOwed reads one line of the owed-work vocabulary other than "did not
 // finish": "Desktop app build owed: …", "⚠ <name> failed: …", "⚠ Gateway
 // restart still owed: …", "⚠ Interrupted after the code was updated: …",
-// "⚠ Skipped rebuilding the desktop app: …". ok=false otherwise.
+// "⚠ Skipped rebuilding the desktop app: …", "⚠ The dependency sync for this
+// code failed: …" (v0.23.6). ok=false otherwise.
 func ParseOwed(line string) (Unfinished, bool) {
 	if UnfinishedRe.MatchString(line) {
 		return Unfinished{}, false // ParseUnfinished's wording
@@ -1156,6 +1266,7 @@ func ReceiptStopStep(lastRecorded string) string { return receiptStageNext[lastR
 // security scan of Hermes asks (and, with nobody to ask, refuses).
 var (
 	PluginsCheckArgv   = []string{"plugins", "check-updates", "--json"}
+	PluginsListArgv    = []string{"plugins", "list", "--json"}
 	SkillsCheckArgv    = []string{"skills", "check"}
 	SkillsUpdateArgv   = []string{"skills", "update"}
 	PMDoctorArgv       = []string{"pm", "doctor"}
@@ -1181,6 +1292,60 @@ var (
 	SkillsNotUpdated   = "Not updated:"
 	SkillsKeptEdits    = "kept your local edits"
 )
+
+var (
+	skillsKeptLineRe = regexp.MustCompile(`kept your local edits:\s*(.+?)\.?\s*$`)
+	skillsSkipLineRe = regexp.MustCompile(`^Skipping:\s*(\S+)\s+(?:—|-|--)\s+you have local edits`)
+	skillsUpdLineRe  = regexp.MustCompile(`^Updating:\s*(\S+)\s*$`)
+	skillsDoneLineRe = regexp.MustCompile(`^Updated (\d+) skill\(s\)\.?\s*$`)
+)
+
+// SkillsUpdated returns the skills `hermes skills update` updated, from its
+// own "Updating: <name>" lines (skills_hub.py do_update), checked against its
+// "Updated N skill(s)." line: Hermes prints "Updating:" before it tries a
+// skill, so a failed one has the line too; the names are trusted only when
+// their count is N (no "Updated" line = 0). ok=false when they disagree.
+func SkillsUpdated(out string) (names []string, ok bool) {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if m := skillsUpdLineRe.FindStringSubmatch(line); m != nil {
+			names = append(names, m[1])
+		} else if m := skillsDoneLineRe.FindStringSubmatch(line); m != nil {
+			n, _ = strconv.Atoi(m[1])
+		}
+	}
+	if len(names) != n {
+		return nil, false
+	}
+	return names, true
+}
+
+// SkillsKept returns the skills `hermes skills update` skipped because of
+// local edits, from "N skill(s) kept your local edits: a, b." and from the
+// "Skipping: <name> — you have local edits ..." lines (either, deduplicated,
+// in order of appearance; CRLF safe).
+func SkillsKept(out string) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(n string) {
+		if n = strings.TrimSpace(n); n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if m := skillsSkipLineRe.FindStringSubmatch(line); m != nil {
+			add(m[1])
+		} else if m := skillsKeptLineRe.FindStringSubmatch(line); m != nil {
+			for _, n := range strings.Split(m[1], ",") {
+				add(n)
+			}
+		}
+	}
+	return names
+}
 
 // Words in `hermes plugins update <name>` output that mean it did not apply.
 var pluginUpdateRefusals = []string{"Blocked:", "Security scan flagged", "not applied", "Error:"}
@@ -1222,6 +1387,56 @@ func Short(s *string) string {
 		return "-"
 	}
 	return (*s)[:min(8, len(*s))]
+}
+
+// decodeJSONList decodes the JSON list in out; the launcher may print
+// notices before it, so it starts at the first line that is "[".
+func decodeJSONList(out string, v any) error {
+	i := strings.Index(out, "\n[")
+	switch {
+	case strings.HasPrefix(out, "["):
+		i = 0
+	case i >= 0:
+		i++
+	default:
+		return fmt.Errorf("no JSON list in the output")
+	}
+	if err := json.NewDecoder(strings.NewReader(out[i:])).Decode(v); err != nil {
+		return fmt.Errorf("unreadable JSON: %w", err)
+	}
+	return nil
+}
+
+// PluginListRow is one row of `hermes plugins list --json` (hermes_cli/
+// plugins_cmd_listing.py cmd_list, keys name, status, version, description,
+// source, removed). Name is the plugin's manifest name (plugin.yaml `name`,
+// else its directory name), Status Hermes' own verdict from _plugin_status:
+// "enabled", "disabled" or "not enabled".
+type PluginListRow struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+}
+
+// Status words of `hermes plugins list --json`.
+const (
+	PluginStatusEnabled  = "enabled"
+	PluginStatusDisabled = "disabled"
+	PluginStatusNot      = "not enabled"
+)
+
+// ParsePluginList reads the JSON of `plugins list --json`. A row without a
+// name or a status is a changed contract: an error, so the caller falls back.
+func ParsePluginList(out string) ([]PluginListRow, error) {
+	var rows []PluginListRow
+	if err := decodeJSONList(out, &rows); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if r.Name == "" || r.Status == "" {
+			return nil, fmt.Errorf("a row without a name or a status")
+		}
+	}
+	return rows, nil
 }
 
 // ParsePluginRows reads the JSON of `plugins check-updates --json`. The
@@ -1617,16 +1832,19 @@ const (
 )
 
 // probeVerifiedRe matches exactly the releases the mirrored check was read
-// from: core 0.23.0, 0.23.1, 0.23.2 and 0.23.3, optionally with a +canary.*
-// build suffix. 0.23.2 was added after a source diff against v0.23.1:
+// from: core 0.23.0, 0.23.1, 0.23.2, 0.23.3, 0.23.4, 0.23.5 and 0.23.6, optionally with a +canary.*
+// build suffix. This list is only the FALLBACK since v0.10.0: the update asks
+// Hermes' own fts_optimize_available() on a copy first (statedb.HermesOptimizeCheck),
+// and only when that gives no answer does the mirrored check and this list count.
+// 0.23.2 was added after a source diff against v0.23.1:
 // hermes_state_fts.py and hermes_state_search.py (fts_optimize_available at
 // :592-604) are byte-identical, and hermes_state_common.py changed only outside
 // the FTS keys (a resumable_subagents table, a prompt_cache_clock column, a
 // preview trim, path_is_under).
 //
 // 0.23.3 moved the session store into a persistence/ package and deleted
-// hermes_state_fts.py / hermes_state_search.py, so it was re-read term by term
-// (.work/v0.9.1/probe-0.23.3-contract.md). The live check is
+// hermes_state_fts.py / hermes_state_search.py, so it was re-read term by term.
+// The live check is
 // persistence/sqlite/admin/_maintenance.py:388-402
 // (_FtsStorageOptimizer.fts_optimize_available; the definition at :698-700
 // only delegates to it; hermes_cli/sessions_cmd.py:1140 asks it on a writable
@@ -1637,9 +1855,32 @@ const (
 // _fts_external_index_empty_with_messages (_schema.py:1794), FTS_STALE_KEY
 // (_schema_ddl.py:822). The CJK backfill is retired there (_schema.py:1712-1760
 // deletes the fts_cjk_* markers on open), so those markers stay "unknown" here
-// only out of caution. A derived git build (`0.23.1+12.gabc1234`) is
-// unreleased main code and does not match.
-var probeVerifiedRe = regexp.MustCompile(`^[vV]?0\.23\.[0123](?:\+canary\.[0-9A-Za-z.]+)?$`)
+// only out of caution.
+//
+// 0.23.4 was added after a source diff against v0.23.3:
+// persistence/sqlite/admin/_maintenance.py, persistence/sqlite/_schema.py and
+// persistence/sqlite/_schema_ddl.py are byte-identical (same blob ids), and
+// hermes_cli/sessions_cmd.py:1140 still asks fts_optimize_available() on a
+// writable admin. The five persistence/ files that changed are outside the FTS
+// terms (authority admissions and a profile-name regex). A derived git build
+// (`0.23.1+12.gabc1234`) is unreleased main code and does not match.
+//
+// 0.23.5 was added after `git diff --stat v0.23.4 v0.23.5` on
+// persistence/sqlite/admin/_maintenance.py, persistence/sqlite/_schema_ddl.py,
+// persistence/sqlite/_schema.py and persistence/core/admin.py came back empty
+// (the four decision files are byte-identical); the changes of that release
+// near the store are in the search query code and in hermes_cli/sessions_cmd.py
+// listing, not in fts_optimize_available() or what it reads.
+//
+// 0.23.6 was added after `git diff v0.23.5 v0.23.6`:
+// persistence/sqlite/admin/_maintenance.py and hermes_cli/sessions_cmd.py are
+// byte-identical (same blob ids). _schema.py and _schema_ddl.py changed only
+// outside the FTS terms: SCHEMA_VERSION 33 -> 34 with a v34 data migration, a
+// best-effort wrapper for the data migrations, sessions-list-revision triggers
+// and one new sessions index; fts_layout_drift, the FTS registry,
+// fts_rebuild_high_water, _has_fts_trash, the docsize check and FTS_STALE_KEY
+// are untouched.
+var probeVerifiedRe = regexp.MustCompile(`^[vV]?0\.23\.[0-6](?:\+canary\.[0-9A-Za-z.]+)?$`)
 
 // ProbeVerified reports whether a Hermes of this version (`hermes --version`)
 // is one the mirrored check was read from. A "nothing to do" answer is trusted

@@ -98,3 +98,25 @@ func isSharingError(err error) bool {
 	}
 	return e == 5 || e == 32
 }
+
+// Retry runs op and, while it fails with a sharing error (see Rename), again
+// after a short wait; the last error is returned as it is. For the file
+// operations other than a rename that a scanner or a reader can hold up
+// (read, remove).
+func Retry(op func() error) error { return defaultRenamer.retryOp(op) }
+
+func (r renamer) retryOp(op func() error) error {
+	delay := renameFirstDelay
+	var err error
+	for i := 0; i < renameAttempts; i++ {
+		if err = op(); err == nil || !r.retryable(err) || i == renameAttempts-1 {
+			return err
+		}
+		r.sleep(delay)
+		delay *= 2
+		if delay > renameMaxDelay {
+			delay = renameMaxDelay
+		}
+	}
+	return err
+}

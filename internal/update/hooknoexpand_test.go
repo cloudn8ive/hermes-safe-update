@@ -23,7 +23,7 @@ func TestHookArgumentsAreNotExpanded(t *testing.T) {
 	argv := []string{"/bin/sh", "/abs/x.sh", "~/file", "$HSU_TEST_VAR", "${HSU_TEST_VAR}", "%HSU_TEST_VAR%"}
 	h := &ExecHooks{Runner: runner, Dir: "~/home",
 		Hooks: []config.Hook{{Name: "posix", When: config.HookPostUpdate, Run: argv, Dir: "$HSU_TEST_VAR/work"}}}
-	out := h.Run(context.Background(), config.HookPostUpdate, nil)
+	out := h.Run(context.Background(), config.HookPostUpdate, nil, nil)
 	if len(out) != 1 || out[0].LastLine != "ok" {
 		t.Fatalf("outcome %+v", out)
 	}

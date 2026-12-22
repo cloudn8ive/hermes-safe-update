@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -33,6 +34,10 @@ func (s *e2eSD) CompactionWork(ctx context.Context, path string) statedb.Compact
 		}
 	}
 	return statedb.Compaction{Verdict: statedb.Work, Reason: "scripted"}
+}
+
+func (s *e2eSD) HermesCompaction(context.Context, statedb.HermesCheckReq) statedb.HermesCheck {
+	return statedb.HermesCheck{Reason: "not scripted"}
 }
 
 func newE2ESD(home string) *e2eSD {
@@ -100,8 +105,10 @@ func TestE2EStateDBCompactionThenUpdate(t *testing.T) {
 	w.wantCode(apperr.OK)
 	w.wantScreen("Compact the session database(s) before updating?", "db compaction", "work 4.5 GB -> 2.0 GB",
 		"Hermes is updated and verified")
-	if len(sd.copied) != 2 || sd.copied[0] != "default" || sd.copied[1] != "work" {
-		t.Errorf("copied %v: each one before its own compaction, none after", sd.copied)
+	// the early copies (before the question, for Hermes' own check), then each
+	// one right before its own compaction
+	if want := []string{"work", "default", "default", "work"}; strings.Join(sd.copied, " ") != strings.Join(want, " ") {
+		t.Errorf("copied %v, want %v", sd.copied, want)
 	}
 	if !w.ran(w.launcher, "-p", "work", "sessions", "optimize-storage", "--yes") {
 		t.Errorf("calls: %v", w.Calls())

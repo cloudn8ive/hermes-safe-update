@@ -37,6 +37,10 @@ type Deps struct {
 	UI       ui.Renderer
 	Clock    timings.Clock
 	Sleep    func(ctx context.Context, d time.Duration) error // injectable; returns ctx.Err()
+	// HermesEnv gives the extra environment for Hermes' own `hermes update
+	// --check` only (the GitHub token from github.token_file, see
+	// ghauth.Client.HermesEnv). nil = nothing extra. Never logged.
+	HermesEnv func() map[string]string
 
 	Locator  hermes.Locator
 	Sessions hermes.Sessions
@@ -58,6 +62,10 @@ type Deps struct {
 
 	// Marker is the update-in-progress marker shared with Hermes.
 	Marker Marker
+	// RunLock is Safe Update's own run lock (nil = none; tests that do not
+	// look at it leave it nil). It is held from the close stage to the end of
+	// every run that closes Hermes.
+	RunLock RunLock
 	// Classify maps a process to "desktop", "gateway", "backend", "kernel"
 	// or "" (hermes.Classify bound to the home and desktop markers).
 	Classify func(p platform.Process) string
@@ -97,9 +105,18 @@ type Deps struct {
 	// the checkout-lock owner and the owner of an earlier run in the log. Nil
 	// = unknown: a live pid is then not proven to be that process.
 	Created func(pid int) (time.Time, bool)
+	// CreateTimeReadable: Created reads the creation time of every process
+	// this user can open (platform.CreateTimeReadable), so a pid it cannot
+	// read is not a process of this user. false = nothing is concluded from
+	// an unreadable creation time.
+	CreateTimeReadable bool
 	// Repair: the `repair` command. A run that finds no new commits goes on
 	// anyway, with the repair wording, and asks the usual Y.
 	Repair bool
+
+	// CompactAskTimeoutS overrides how long the compaction question waits
+	// (0 = compactAskTimeoutS; tests only).
+	CompactAskTimeoutS int
 
 	Title       string // header / console title
 	Mode        Mode
@@ -120,33 +137,96 @@ type Marker interface {
 	Release() (released bool, err error)
 }
 
+// RunLock is Safe Update's run lock, `.hermes-safe-update-run` in the Hermes
+// home (hermes.RunLock): one live run at a time, and a trace for the next run
+// of what a killed one still owed.
+type RunLock interface {
+	// State reads the lock: whether there is one, whether its process lives,
+	// and what it says (kind, gateways stopped, desktop due).
+	State() hermes.RunLockState
+	// Claim creates the lock (kind is hermes.RunKind*; desktop: the desktop
+	// app ran and is to be reopened). hermes.ErrRunLockHeld = a live run has
+	// it; hermes.ErrRunLockUnusable = it could not be created or a dead lock
+	// could not be replaced. A dead lock that was replaced is returned, and
+	// what it still owed is carried into the new one.
+	Claim(kind string, desktop bool) (replaced *hermes.RunLockInfo, err error)
+	// Path is the lock file (for messages).
+	Path() string
+	// SetGateways records how many gateway processes this run stops.
+	SetGateways(n int) error
+	// Release deletes the lock if it is ours.
+	Release() (released bool, err error)
+	// Remove deletes a lock whose process is gone.
+	Remove() error
+}
+
 // Facts collect what a run learned; stages fill them, the summary reads them.
 type Facts struct {
-	Install       hermes.Install
-	HeadFull      string
-	HeadAfter     string // full HEAD read after the update (verify); "" = unknown
-	Check         hermes.UpdateCheck
-	Procs         map[string]int // class -> count (desktop, gateway, backend, kernel)
-	Gate          hermes.GateResult
-	GateInfo      string
-	GateStopped   bool
-	GateLine      string
-	DesktopWas    bool // desktop was running before close (relaunch only then)
-	Versions      [2]string
-	VersionBefore string // `hermes --version` read in pre-flight (settings backup manifest)
-	Estimate      time.Duration
-	TClose        time.Time
-	TReopen       time.Time
-	UpdateRC      int
-	UpdateOutput  string
-	Verified      bool // never flipped by later stages (rule 8)
-	VerifyLine    string
-	Settings      *settings.Report
-	GC            *gc.Result
-	GCLocked      []hermes.GCLocked // old sets `hermes update` could not remove (file in use)
-	CUA           *cua.Result
-	HookRows      []ui.Row
-	Warnings      int
+	Install     hermes.Install
+	HeadFull    string
+	HeadAfter   string // full HEAD read after the update (verify); "" = unknown
+	Check       hermes.UpdateCheck
+	Procs       map[string]int // class -> count (desktop, gateway, backend, kernel)
+	Gate        hermes.GateResult
+	GateInfo    string
+	GateStopped bool
+	// GateStopFailed: a stop for the compaction or the offline hooks failed
+	// this run (the gateway was started again); the other does not retry.
+	GateStopFailed bool
+	// GateDown: after Hermes was closed, the gateway was verified down (a
+	// stop by this run that worked, or no gateway running); see dbQuiet.
+	GateDown bool
+	GateLine string
+	// GatewaysStopped is how many gateway processes ran when Safe Update
+	// stopped them (compaction, offline hooks). The card names it when fewer
+	// run again: a restart that brings back one gateway does not bring back
+	// the gateways of the other profiles on every OS.
+	GatewaysStopped int
+	// GatewayMidHook: the check after the offline hooks found a gateway
+	// running (one Safe Update did not start: it had stopped them).
+	GatewayMidHook bool
+	// OfflineProblems are the reasons an offline stage did not do its job
+	// (a hook skipped, failed or timed out; no copy; a holder). A maintain run
+	// ends with exit 1 when there are any; an update only shows the rows.
+	OfflineProblems []string
+	// OfflineCopies are the verified copies made right before the offline
+	// hooks (statedb.backup on): the rollback point of what a hook changes.
+	OfflineCopies []CopyResult
+	// MaintainProblems are the reasons a maintain run needs attention that
+	// are not about a hook (the gateway did not come back, a compaction
+	// failed).
+	MaintainProblems []string
+	DesktopWas       bool // desktop was running before close (relaunch only then)
+	Versions         [2]string
+	VersionBefore    string // `hermes --version` read in pre-flight (settings backup manifest)
+	TargetLine       string // "Target: vX.Y.Z OK|NOT REACHABLE|ROLLBACK ONLY (...)" when update.target / --target is set
+	// TargetStop: the re-check right before `hermes update` found the pin no
+	// longer reachable, or got no answer (why); the update was not run.
+	TargetStop string
+	// TargetUnchecked: that re-check gave no answer (it failed or named no
+	// release), so TargetStop says nothing about the pin itself.
+	TargetUnchecked bool
+	// TargetAfter / TargetOvershoot: the installed release after the update
+	// compared with the pin (TargetOvershoot = the newer version installed).
+	TargetAfter     string
+	TargetOvershoot string
+	TargetMissed    bool // after the update the pin is not confirmed installed
+	Estimate        time.Duration
+	TClose          time.Time
+	TReopen         time.Time
+	UpdateRC        int
+	UpdateOutput    string
+	Verified        bool // never flipped by later stages (rule 8)
+	VerifyLine      string
+	// NotApplied is Hermes' own "changed nothing" reason for an exit 1 of
+	// `hermes update` (hermes.NotAppliedNote); "" otherwise.
+	NotApplied string
+	Settings   *settings.Report
+	GC         *gc.Result
+	GCLocked   []hermes.GCLocked // old sets `hermes update` could not remove (file in use)
+	CUA        *cua.Result
+	HookRows   []ui.Row
+	Warnings   int
 
 	HeadShort   string
 	DiskLow     bool
@@ -311,6 +391,51 @@ type Run struct {
 	// noticeFolded: the catalog notice of `hermes update` was put into a
 	// Plugins row (so the summary does not add a second one).
 	noticeFolded bool
+	// pluginsCurrent are the plugins this run's live plugin check found
+	// current (or found already current when updating); nil = no check ran.
+	// pluginsSeen are all the names that check listed; pluginsUpdated the
+	// ones Safe Update updated cleanly. The catalog notice of `hermes update`
+	// compares with the catalog copy in Hermes' checkout, which can pin an
+	// older commit than the one installed, so a name it lists that is current
+	// or updated needs nothing.
+	pluginsCurrent, pluginsSeen, pluginsUpdated map[string]bool
+	// pluginsOff are the plugins Hermes counts as not enabled (latest check).
+	pluginsOff map[string]bool
+	// otherOff are, per other profile named in the notice, the plugins Hermes
+	// reports as not enabled there (askOtherProfiles).
+	otherOff map[string]map[string]bool
+	// pluginsRow is the index+1 of the Plugins row the plugin check added
+	// (0 = none); a notice read later in the run is appended to it.
+	pluginsRow int
+	// toMaintain: the R/M question of the up-to-date screen was answered M;
+	// Execute swaps the rest of the stage list for the maintain flow.
+	toMaintain bool
+	// holderChecks: how many times the offline holder check ran (tests).
+	holderChecks int
+	// optimizeHelpKnown, optimizeHelpOK: the `sessions optimize-storage --help`
+	// probe was run (and whether the command exists).
+	optimizeHelpKnown, optimizeHelpOK bool
+	// lockHeld: this run holds the run lock (released last in finally).
+	lockHeld bool
+	// owedGateways, owedDesktop: what an earlier run that died owed (the
+	// gateway processes it had stopped, the desktop app it had closed) and
+	// that has not been put back yet. This run treats them as running before
+	// it started, so its own end-of-run steps put them back; the dead lock
+	// stays until this run claims its own (which carries the debt over).
+	owedGateways int
+	owedDesktop  bool
+	// deadHandled: the pre-flight dealt with a dead run lock (what it left
+	// owed is in owedGateways/owedDesktop; the lock's own numbers are stale).
+	deadHandled bool
+	// deadID: which dead lock the pre-flight handled (pid, start, creation
+	// time). Its account applies at the claim only when the claim replaced
+	// that same lock; a different dead lock (a second run that died after the
+	// pre-flight) brings its own debt.
+	deadID lockID
+	// holdersClean: a holder check of this run found nothing unknown holding
+	// state.db, so the hook of an earlier killed run is not writing: a debt
+	// no longer holds back a start.
+	holdersClean bool
 }
 
 // Stage is one step of the flow. Key matches a timings.Step key (the footer
@@ -333,7 +458,11 @@ func (s Stage) Estimate(r *Run) time.Duration {
 // HookRunner runs the user's hooks for one point of the flow. A hook's
 // failure or timeout is a WARN row; it never changes the verified result.
 type HookRunner interface {
-	Run(ctx context.Context, when config.HookWhen, env map[string]string) []HookOutcome
+	// Run runs every hook of that point in file order. After each hook,
+	// each (when not nil) is called with its outcome; false = start no
+	// further hook (the caller found a reason, e.g. a process that now holds
+	// state.db).
+	Run(ctx context.Context, when config.HookWhen, env map[string]string, each func(HookOutcome) bool) []HookOutcome
 }
 
 // HookOutcome is one hook's result.
@@ -342,6 +471,7 @@ type HookOutcome struct {
 	ExitCode int
 	TimedOut bool
 	LastLine string // summary row value
+	Tail     string // end of the output (log only, for a failed or timed-out hook)
 	Took     time.Duration
 }
 
@@ -351,6 +481,10 @@ type Mode int
 const (
 	ModeUpdate Mode = iota
 	ModeCheck
+	// ModeMaintain is the `maintain` command: close Hermes, run the offline
+	// hooks (and the compaction, when asked), reopen. No update check, no
+	// `hermes update`, no marker (see Flow).
+	ModeMaintain
 )
 
 // ReceiptSource says whether the newest update receipt of Hermes records an

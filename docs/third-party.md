@@ -12,12 +12,12 @@ This file should be shipped beside the binaries or attached to each release.
 | github.com/ncruces/go-strftime | v1.1.0 | MIT |  |
 | github.com/remyoudompheng/bigfft | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause |  |
 | go.yaml.in/yaml/v3 | v3.0.6 | MIT AND Apache-2.0 | two licences: MIT (files ported from libyaml) and Apache-2.0; see LICENSE and NOTICE |
-| golang.org/x/sys | v0.50.0 | BSD-3-Clause |  |
-| golang.org/x/term | v0.48.0 | BSD-3-Clause |  |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause |  |
+| golang.org/x/term | v0.49.0 | BSD-3-Clause |  |
 | modernc.org/libc | v1.80.1 | BSD-3-Clause |  |
 | modernc.org/mathutil | v1.7.1 | BSD-3-Clause |  |
 | modernc.org/memory | v1.12.1 | BSD-3-Clause |  |
-| modernc.org/sqlite | v1.62.0 | BSD-3-Clause (bundles SQLite: public domain) | also bundles public-domain SQLite and other third-party code, see below |
+| modernc.org/sqlite | v1.64.0 | BSD-3-Clause (bundles SQLite: public domain) | also bundles public-domain SQLite and other third-party code, see below |
 
 ---
 
@@ -265,7 +265,7 @@ limitations under the License.
 
 ---
 
-## golang.org/x/sys v0.50.0
+## golang.org/x/sys v0.51.0
 
 SPDX: BSD-3-Clause
 
@@ -331,7 +331,7 @@ shall terminate as of the date such litigation is filed.
 
 ---
 
-## golang.org/x/term v0.48.0
+## golang.org/x/term v0.49.0
 
 SPDX: BSD-3-Clause
 
@@ -958,7 +958,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## modernc.org/sqlite v1.62.0
+## modernc.org/sqlite v1.64.0
 
 SPDX: BSD-3-Clause (bundles SQLite: public domain)
 
@@ -1006,8 +1006,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 # Please keep the list sorted.
 
+andig <cpuidle@gmail.com>
 Angus Dippenaar <angusdippenaar@gmail.com>
 Artyom Pervukhin <github@artyom.dev>
+Ashton Kinslow <github@ashtonkinslow.com>
 Chris Gianelloni <wolf31o2@blinklabs.io>
 Dan Kortschak <dan@kortschak.io>
 Dan Peterson <danp@danp.net>
@@ -1021,6 +1023,7 @@ Jan Mercl <0xjnml@gmail.com>
 Josh Bleecher Snyder <josharian@gmail.com>
 Josh Klein <josh.klein@outlook.com>
 Logan Snow <logansnow@protonmail.com>
+Michael Haddon <michael@politepixels.io>
 Michael Hoffmann <mhoffm@posteo.de>
 Michael Rykov <mrykov@gmail.com>
 Morgan Bazalgette <morgan@howl.moe>

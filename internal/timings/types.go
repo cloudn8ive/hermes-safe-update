@@ -33,6 +33,10 @@ type Conditions struct {
 const (
 	KindCheck  = "check"
 	KindUpdate = "update"
+	// KindMaintain: a `maintain` run. It uses the update step list, but its
+	// records teach only other maintain runs (an update's estimates must not
+	// learn from a run that never built anything).
+	KindMaintain = "maintain"
 )
 
 // Record is one run in safe-update-timings.json (Python format, indent=1).

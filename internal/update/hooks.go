@@ -3,11 +3,16 @@ package update
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/cloudn8ive/hermes-safe-update/internal/config"
 	"github.com/cloudn8ive/hermes-safe-update/internal/execx"
 	"github.com/cloudn8ive/hermes-safe-update/internal/platform"
 )
+
+// hookTailMax is how much of the end of a hook's output the log keeps (a
+// failed or timed-out hook; the screen shows the last line only).
+const hookTailMax = 600
 
 // ExecHooks runs the user's hooks from safe-update.yaml with execx: argv
 // only (a shell runs only if argv[0] is one), timeout + WaitDelay, the
@@ -26,23 +31,32 @@ type ExecHooks struct {
 var _ HookRunner = (*ExecHooks)(nil)
 
 // Run runs every hook registered for when, in file order.
-func (e *ExecHooks) Run(ctx context.Context, when config.HookWhen, env map[string]string) []HookOutcome {
+func (e *ExecHooks) Run(ctx context.Context, when config.HookWhen, env map[string]string, each func(HookOutcome) bool) []HookOutcome {
 	var out []HookOutcome
 	for _, h := range e.Hooks {
 		if h.When != when {
 			continue
+		}
+		if ctx.Err() != nil {
+			// Ctrl+C: the hooks after the one that was cut off do not start
+			// (they would fail at once and read as if they had run).
+			break
 		}
 		name := h.Name
 		if name == "" && len(h.Run) > 0 {
 			name = h.Run[0]
 		}
 		if len(h.Run) == 0 || h.Run[0] == "" {
-			out = append(out, HookOutcome{Name: name, ExitCode: execx.CodeNotFound, LastLine: "no command"})
+			o := HookOutcome{Name: name, ExitCode: execx.CodeNotFound, LastLine: "no command"}
+			out = append(out, o)
+			if each != nil && !each(o) {
+				break
+			}
 			continue
 		}
 		timeout := h.Timeout()
 		if timeout <= 0 {
-			timeout = defaultHookTimout
+			timeout = time.Duration(config.DefaultTimeoutFor(when)) * time.Second
 		}
 		dir := h.Dir
 		if dir == "" {
@@ -53,7 +67,7 @@ func (e *ExecHooks) Run(ctx context.Context, when config.HookWhen, env map[strin
 			cmd.KillTree = func(pid int) error { return e.Procs.KillTree(context.WithoutCancel(ctx), platform.Process{PID: pid}) }
 		}
 		res, err := e.Runner.Run(ctx, cmd)
-		o := HookOutcome{Name: name, ExitCode: res.Code, TimedOut: res.TimedOut, LastLine: lastLine(res.Output), Took: res.Duration}
+		o := HookOutcome{Name: name, ExitCode: res.Code, TimedOut: res.TimedOut, LastLine: lastLine(res.Output), Tail: execx.Tail(res.Output, hookTailMax), Took: res.Duration}
 		if res.TimedOut && o.Took == 0 {
 			o.Took = timeout
 		}
@@ -61,6 +75,9 @@ func (e *ExecHooks) Run(ctx context.Context, when config.HookWhen, env map[strin
 			o.ExitCode, o.LastLine = execx.CodeNotFound, err.Error()
 		}
 		out = append(out, o)
+		if each != nil && !each(o) {
+			break
+		}
 	}
 	return out
 }

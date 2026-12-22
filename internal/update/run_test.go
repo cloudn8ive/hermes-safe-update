@@ -324,6 +324,10 @@ type harness struct {
 	realRepo  hermes.Repo // replaces repo when set (sandbox tests with real git)
 	verifier  fakeVerifier
 	marker    *fakeMarker
+	runLock   RunLock    // Deps.RunLock (nil = none)
+	askSecs   int        // Deps.CompactAskTimeoutS (0 = production's)
+	lastRun   *Run       // the run of the last h.run()
+	hooks     HookRunner // replaces the real hook runner when set
 	settings  *fakeSettings
 	gc        *fakeGC
 	cua       *fakeCUA
@@ -488,6 +492,7 @@ func (h *harness) run(flags ...string) error {
 		Mirror:           h.mirror,
 		SpawnMirrorSetup: h.spawn,
 		Marker:           h.marker,
+		RunLock:          h.runLock,
 		Classify: func(p platform.Process) string {
 			return hermes.Classify(p, tHome, tHome+`\hermes-agent`, []string{"win-unpacked"})
 		},
@@ -507,7 +512,12 @@ func (h *harness) run(flags ...string) error {
 		LogTail:       h.logTailOrDefault(),
 		Repair:        h.repair,
 	}
+	if h.hooks != nil {
+		d.Hooks = h.hooks
+	}
+	d.CompactAskTimeoutS = h.askSecs
 	r := NewRun(d)
+	h.lastRun = r
 	if h.onRun != nil {
 		h.onRun(r)
 	}
@@ -1569,7 +1579,7 @@ func (h *harness) extrasService(runner execx.Runner) extras.Service {
 	if !h.extrasOn {
 		return nil
 	}
-	svc := extras.Service(extras.New(extras.Deps{Runner: runner, Launcher: tLauncher, Home: h.extrasHome, Git: h.xGit, Checkout: h.install.Checkout, Now: h.clock.Now,
+	svc := extras.Service(extras.New(extras.Deps{Runner: runner, Launcher: tLauncher, Home: h.extrasHome, Git: h.xGit, Checkout: h.install.Checkout, Now: h.clock.Now, Log: h.logger(),
 		Wait: func(time.Duration) {}, KillTree: func(int) error { return nil }}))
 	if h.extrasWrap != nil {
 		svc = h.extrasWrap(svc)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -28,7 +29,13 @@ type Run struct {
 	NoElevate      bool
 	AllowElevated  bool // run although the process is elevated (otherwise run stops before closing anything)
 	ChannelFlag    bool // --channel was given (update.channel holds its value)
+	TargetFlag     bool // --target was given (update.target holds its value)
+	AllowRollback  bool // --allow-rollback was given (a pin older than the install may be asked for)
 }
+
+// TargetRe is the accepted form of update.target / --target: a strict
+// release tag (vMAJOR.MINOR.PATCH).
+var TargetRe = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // Sources records which files were actually loaded (empty = not present).
 type Sources struct {
@@ -63,6 +70,7 @@ type Overrides struct {
 	Origin          *string // migrate-settings --origin
 	Channel         *string // run/check --channel (beats update.channel)
 	AllowRollback   *bool   // run/check/repair --allow-rollback (update.older_release: ask for this run)
+	Target          *string // run/check/repair --target vX.Y.Z (beats update.target)
 }
 
 // LoadOptions says where to read from. Empty paths are skipped. A missing
@@ -106,7 +114,7 @@ func Load(opt LoadOptions) (*Config, error) {
 	}
 	for i := range cfg.Hooks {
 		if cfg.Hooks[i].TimeoutS == 0 {
-			cfg.Hooks[i].TimeoutS = DefaultHookTimeoutS
+			cfg.Hooks[i].TimeoutS = DefaultTimeoutFor(cfg.Hooks[i].When)
 		}
 	}
 
@@ -170,6 +178,11 @@ func applyFlags(cfg *Config, f Overrides) {
 	}
 	if f.AllowRollback != nil && *f.AllowRollback {
 		cfg.Update.OlderRelease = OlderReleaseAsk
+		cfg.Run.AllowRollback = true
+	}
+	if f.Target != nil {
+		cfg.Update.Target = *f.Target
+		cfg.Run.TargetFlag = true
 	}
 	setB(&cfg.Run.Plain, f.Plain)
 	setB(&cfg.Run.Yes, f.Yes)

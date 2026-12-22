@@ -16,6 +16,7 @@ func UpdateSteps(seed map[string]int) []Step {
 		{Key: "statedb_pre", Group: "Close Hermes", Label: "Checking the session databases"},
 		{Key: "close", Group: "Close Hermes", Label: "Closing the desktop app"},
 		{Key: "statedb", Group: "Close Hermes", Label: "Compacting the session databases"},
+		{Key: "hooks_offline", Group: "Close Hermes", Label: "Running your offline hooks"},
 		{Key: "gateway_stop", Group: "Update", Label: "Pausing the gateway"},
 		{Key: "fetch", Group: "Update", Label: "Fetching the new commits", Cond: "mirror", Class: "network"},
 		{Key: "pull", Group: "Update", Label: "Pulling code, clearing caches", Cond: "mirror", Class: "network"},

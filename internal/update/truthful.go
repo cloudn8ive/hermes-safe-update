@@ -100,6 +100,16 @@ func (r *Run) updateComplete() bool {
 // and the stale restart always set it. why is a sentence for the summary.
 func (r *Run) gatewayStartAllowed(ctx context.Context, torn bool) (ok bool, why string) {
 	f := &r.Facts
+	if r.owedGateways > 0 && !r.holdersClean && f.GatewaysStopped == 0 {
+		// A gateway that an earlier killed run had stopped: its hook may still
+		// have state.db open. Every start (verify, rescue, restore) comes here.
+		// Not the gateway this run stopped itself (it ran when this run began,
+		// and the offline holder check already vouched for the database), and
+		// not once a holder check of this run came back clean.
+		if why := r.debtStartBlocked(ctx); why != "" {
+			return false, "the maintenance that was killed earlier may have left a process with state.db open: " + why
+		}
+	}
 	if !f.UpdateStarted {
 		return true, ""
 	}
@@ -210,7 +220,7 @@ func (r *Run) rescueGateway(ctx context.Context) {
 	if gws, err := r.procsOf(ctx, hermes.ClassGateway); err != nil || len(gws) > 0 {
 		return
 	}
-	if hermes.AliveFunc(r.Platform.Procs)(r.Gateway.State().PID) {
+	if hermes.AliveFunc(r.Platform.Procs)(r.stateGatewayPID()) {
 		return
 	}
 	if ok, why := r.gatewayStartAllowed(ctx, true); !ok {

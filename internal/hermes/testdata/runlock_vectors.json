@@ -1,0 +1,748 @@
+{
+ "note": "Shared by internal/hermes (Go) and gateway_watchdog.py. parse: the fields ParseRunLock/parse_run_lock must return. live: a lock for pid 4242 and what the process table says (created: unix seconds of the pid's creation, or null = unreadable; boot: unix seconds or null).",
+ "parse": [
+  {
+   "name": "a complete lock",
+   "body": "4242\n1790000000\nct:1789999000.123\nkind:maintain\ngateways:2\ndesktop:1\n",
+   "pid": 4242,
+   "started": 1790000000,
+   "ct": 1789999000.123,
+   "kind": "maintain",
+   "gateways": 2,
+   "desktop": true,
+   "malformed": false
+  },
+  {
+   "name": "no ct",
+   "body": "77\n1790000000\nkind:run\ngateways:0\ndesktop:0\n",
+   "pid": 77,
+   "started": 1790000000,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "a debtsince line is tolerated (Go reads it, the watchdog ignores it)",
+   "body": "4242\n1790000000\nct:1789999000.123\nkind:maintain\ngateways:2\ndesktop:1\ndebtsince:1789990000\n",
+   "pid": 4242,
+   "started": 1790000000,
+   "ct": 1789999000.123,
+   "kind": "maintain",
+   "gateways": 2,
+   "desktop": true,
+   "malformed": false
+  },
+  {
+   "name": "bom and crlf",
+   "body": "\ufeff77\r\n1790000000\r\nct:5.5\r\nkind:repair\r\ngateways:1\r\ndesktop:0\r\n",
+   "pid": 77,
+   "started": 1790000000,
+   "ct": 5.5,
+   "kind": "repair",
+   "gateways": 1,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "largest pid",
+   "body": "4294967295\n1\nkind:run\n",
+   "pid": 4294967295,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "pid 2^32 is malformed",
+   "body": "4294967296\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid 2^32+4 is malformed",
+   "body": "4294967300\n1\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "maintain",
+   "gateways": 1,
+   "desktop": true,
+   "malformed": true
+  },
+  {
+   "name": "pid 2^40 is malformed",
+   "body": "1099511627776\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid zero",
+   "body": "0\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid negative",
+   "body": "-5\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid plus sign",
+   "body": "+7\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid letters",
+   "body": "abc\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid with a suffix",
+   "body": "12abc\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid underscore",
+   "body": "1_0\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid hex",
+   "body": "0x10\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid arabic-indic digits",
+   "body": "\u0663\u0664\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid fullwidth digits",
+   "body": "\uff11\uff12\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid 11 digits",
+   "body": "00000000042\n1\nkind:run\n",
+   "pid": 0,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "pid with leading zeros",
+   "body": "0000000042\n1\nkind:run\n",
+   "pid": 42,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "pid then words",
+   "body": "12 extra words\n1\nkind:run\n",
+   "pid": 12,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "pid then tab",
+   "body": "12\tx\n1\nkind:run\n",
+   "pid": 12,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "empty",
+   "body": "",
+   "pid": 0,
+   "started": 0,
+   "ct": null,
+   "kind": "",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "only a bom",
+   "body": "\ufeff",
+   "pid": 0,
+   "started": 0,
+   "ct": null,
+   "kind": "",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "not a lock",
+   "body": "not a lock\r\n",
+   "pid": 0,
+   "started": 0,
+   "ct": null,
+   "kind": "",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct nan",
+   "body": "9\n1\nct:nan\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct NaN",
+   "body": "9\n1\nct:NaN\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct inf",
+   "body": "9\n1\nct:inf\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct -inf",
+   "body": "9\n1\nct:-inf\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct infinity",
+   "body": "9\n1\nct:infinity\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct overflow",
+   "body": "9\n1\nct:1e999\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct exponent",
+   "body": "9\n1\nct:1e5\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct plus sign",
+   "body": "9\n1\nct:+5\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct negative",
+   "body": "9\n1\nct:-5\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct leading dot",
+   "body": "9\n1\nct:.5\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct trailing dot",
+   "body": "9\n1\nct:5.\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct underscore",
+   "body": "9\n1\nct:1_0\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct hex float",
+   "body": "9\n1\nct:0x1p4\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct arabic digits",
+   "body": "9\n1\nct:\u0661\u0662\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct two dots",
+   "body": "9\n1\nct:1790000000.12.3\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct empty",
+   "body": "9\n1\nct:\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct too long",
+   "body": "9\n1\nct:111111111111111111111\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "ct with white space around it",
+   "body": "9\n1\nct: 1790000000.5 \t\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": 1790000000.5,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "ct whole number",
+   "body": "9\n1\nct:1790000000\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": 1790000000.0,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "valid ct then a bad one",
+   "body": "9\n1\nct:5.5\nct:nan\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "two valid ct lines, the last wins",
+   "body": "9\n1\nct:5.5\nct:6.5\nkind:run\n",
+   "pid": 9,
+   "started": 1,
+   "ct": 6.5,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "ct on the second line is not read",
+   "body": "5\nct:1.5\nkind:run\n",
+   "pid": 5,
+   "started": 0,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "started too long",
+   "body": "5\n99999999999999\nkind:run\n",
+   "pid": 5,
+   "started": 0,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "started not a number",
+   "body": "5\nlater\nkind:run\n",
+   "pid": 5,
+   "started": 0,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "gateways negative",
+   "body": "5\n1\nkind:run\ngateways:-1\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "gateways 7 digits",
+   "body": "5\n1\nkind:run\ngateways:1234567\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "gateways 99",
+   "body": "5\n1\nkind:run\ngateways: 99\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 99,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "desktop yes is not 1",
+   "body": "5\n1\nkind:run\ndesktop:yes\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "run",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "unknown kind and unknown lines",
+   "body": "5\n1\nkind:weird\nsomething:else\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "weird",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  },
+  {
+   "name": "lone carriage returns are not line ends",
+   "body": "5\r1790000000\r",
+   "pid": 0,
+   "started": 0,
+   "ct": null,
+   "kind": "",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": true
+  },
+  {
+   "name": "unicode line separator stays in the line",
+   "body": "5\n1\nkind:run\u2028x\n",
+   "pid": 5,
+   "started": 1,
+   "ct": null,
+   "kind": "run\u2028x",
+   "gateways": 0,
+   "desktop": false,
+   "malformed": false
+  }
+ ],
+ "live": [
+  {
+   "name": "same process",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": true
+  },
+  {
+   "name": "creation time within the tolerance",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000001.5,
+   "boot": null,
+   "live": true
+  },
+  {
+   "name": "pid reused: the creation time differs",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790005000.0,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "process gone",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": false,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "creation time unreadable, ct recorded",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": null,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "creation time unreadable, no ct recorded",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": null,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "no ct recorded, process readable",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": true
+  },
+  {
+   "name": "started before the last boot",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1790003700,
+   "live": false
+  },
+  {
+   "name": "started after the last boot",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1789996500,
+   "live": true
+  },
+  {
+   "name": "started a second before the boot (the slack)",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1790000101,
+   "live": true
+  },
+  {
+   "name": "a ct line proves the process: a boot time after started is no reason (the clock was stepped forward)",
+   "body": "4242\n1790000100\nct:1790000000.000\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1790003700,
+   "live": true
+  },
+  {
+   "name": "no ct, boot seconds after started+slack with a fraction: truncated, still live",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1790000102.9,
+   "live": true
+  },
+  {
+   "name": "no ct, boot one whole second beyond the slack: dead",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": 1790000103.0,
+   "live": false
+  },
+  {
+   "name": "boot unknown",
+   "body": "4242\n1790000100\nkind:maintain\ngateways:1\ndesktop:1\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": true
+  },
+  {
+   "name": "pid beyond 32 bits",
+   "body": "4294967300\n1790000100\nkind:run\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "ct nan",
+   "body": "4242\n1790000100\nct:nan\nkind:run\n",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": false
+  },
+  {
+   "name": "empty",
+   "body": "",
+   "alive": true,
+   "created": 1790000000.0,
+   "boot": null,
+   "live": false
+  }
+ ]
+}

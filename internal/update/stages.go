@@ -18,23 +18,42 @@ import (
 	"github.com/cloudn8ive/hermes-safe-update/internal/hermes"
 	"github.com/cloudn8ive/hermes-safe-update/internal/platform"
 	"github.com/cloudn8ive/hermes-safe-update/internal/settings"
+	"github.com/cloudn8ive/hermes-safe-update/internal/statedb"
 	"github.com/cloudn8ive/hermes-safe-update/internal/timings"
 	"github.com/cloudn8ive/hermes-safe-update/internal/ui"
 )
 
 // Fixed intervals of the Python updater (python-behaviour §3.1).
 const (
-	checkTimeout      = 300 * time.Second
-	closePoll         = 3 * time.Second
-	afterForceWait    = 3 * time.Second
-	gatewayPoll       = 5 * time.Second
-	lateStartWait     = 20 * time.Second
-	watchdogPoll      = 5 * time.Second
-	defaultHookTimout = config.DefaultHookTimeoutS * time.Second
+	checkTimeout   = 300 * time.Second
+	closePoll      = 3 * time.Second
+	afterForceWait = 3 * time.Second
+	gatewayPoll    = 5 * time.Second
+	lateStartWait  = 20 * time.Second
+	watchdogPoll   = 5 * time.Second
 )
 
 // Flow returns the stage list for a mode (design.md §3).
 func Flow(mode Mode) []Stage {
+	if mode == ModeMaintain {
+		// close -> compaction question -> offline hooks -> gateway back ->
+		// reopen. No remote check (so no stable hold and no "up to date"
+		// verdict), no `hermes update`, no marker, no verify, no post-update
+		// or post-relaunch hooks.
+		return []Stage{
+			{Key: "stepAside", Run: stepAside},
+			{Key: "local", Run: stageLocal},
+			{Key: "procs", Run: stageProcs},
+			{Key: "wait", Run: stageMaintainWait},
+			{Key: "statedb_pre", Run: stageStateDBPre, Skip: noBigStateDB},
+			{Key: "close", Run: stageCloseMaintain},
+			{Key: "statedb", Run: stageStateDB, Skip: noStateDBCompaction},
+			{Key: "hooks_offline", Run: stageHooksOffline, Skip: noOfflineHooks},
+			{Key: "restart", Run: stageGatewayRestore},
+			{Key: "relaunch", Run: stageRelaunch, Skip: func(r *Run) bool { return !r.relaunchDue() }},
+			{Key: "summary", Run: stageMaintainSummary},
+		}
+	}
 	if mode == ModeCheck {
 		return []Stage{
 			{Key: "stepAside", Run: stepAside},
@@ -59,6 +78,7 @@ func Flow(mode Mode) []Stage {
 		{Key: "statedb_pre", Run: stageStateDBPre, Skip: noBigStateDB},
 		{Key: "close", Run: stageClose},
 		{Key: "statedb", Run: stageStateDB, Skip: noStateDBCompaction},
+		{Key: "hooks_offline", Run: stageHooksOffline, Skip: noOfflineHooks},
 		{Key: "gateway_stop", Run: stageUpdate},
 		{Key: "verify", Run: stageVerify},
 		{Key: "settings", Run: stageSettings, Skip: func(r *Run) bool {
@@ -114,6 +134,10 @@ func stageLocal(ctx context.Context, r *Run) error {
 	if err := r.checkElevation(); err != nil {
 		return err
 	}
+	deadLock, err := r.checkRunLock()
+	if err != nil {
+		return err
+	}
 	staleMarker := false
 	if r.Marker != nil {
 		pid, stale := r.Marker.Holder()
@@ -126,7 +150,7 @@ func stageLocal(ctx context.Context, r *Run) error {
 	if err := r.checkCheckoutLock(ctx, staleMarker); err != nil {
 		return err
 	}
-	if staleMarker {
+	if staleMarker && r.Mode != ModeMaintain {
 		r.note("stale update marker found (owner dead); it will be replaced")
 	}
 	// The order matters (R2-N6): the marker and lock stops above run before
@@ -135,20 +159,35 @@ func stageLocal(ctx context.Context, r *Run) error {
 	// has already stopped this run by here; reorder them and an update that is
 	// still running would be taken for an unfinished one.
 	r.findUnfinished(staleMarker)
-	if err := r.checkACL(ctx); err != nil {
-		return err
+	r.recoverRunLock(ctx, deadLock)
+	if r.Mode == ModeMaintain && r.Facts.Previous != nil {
+		// Maintenance on a half-updated tree would stop and start a gateway
+		// that runs from memory, then start it on files that were left
+		// part-way: the update has to be finished first.
+		r.stop("the last update did not finish (%s). Finish it first: run hermes-safe-update repair. Nothing was closed or stopped.", r.previousWhat())
+		return fmt.Errorf("%w: the last update did not finish; run repair first", apperr.ErrPreflightStop)
+	}
+	if r.Mode != ModeMaintain { // the tools folder matters to `hermes update`
+		if err := r.checkACL(ctx); err != nil {
+			return err
+		}
 	}
 	need := r.Config.Tunables.MinFreeGB
 	if free, err := r.Platform.Disk.Free(r.Facts.Install.Home); err != nil {
 		r.warn("disk free: unknown (%v)", err)
 	} else {
 		gb := float64(free) / 1e9
-		if gb < need {
+		switch {
+		case gb >= need:
+			r.rows(ui.Row{Key: "disk free", Value: fmt.Sprintf("%.1f GB (enough)", gb)})
+		case r.Mode == ModeMaintain:
+			// No desktop rebuild here; the copy and the compaction check the
+			// disk against statedb.min_free_gb themselves.
+			r.rows(ui.Row{Key: "disk free", Value: fmt.Sprintf("%.1f GB (below %g GB; a copy or a compaction may be skipped)", gb, need)})
+		default:
 			r.rows(ui.Row{Key: "disk free", Value: fmt.Sprintf("%.1f GB (need %g GB, too little)", gb, need)})
 			r.stop("not enough free disk space for the desktop rebuild")
 			r.Facts.DiskLow = true
-		} else {
-			r.rows(ui.Row{Key: "disk free", Value: fmt.Sprintf("%.1f GB (enough)", gb)})
 		}
 	}
 	if r.Repo != nil {
@@ -178,7 +217,9 @@ func stageLocal(ctx context.Context, r *Run) error {
 	r.Facts.VersionBefore = hermes.CurrentVersion(ctx, r.Runner, r.Facts.Install.Launcher)
 	r.snapshotPlugins(ctx)
 	r.startEarly(ctx)
-	r.startChannelProbe(ctx)
+	if r.Mode != ModeMaintain { // the update channel is not looked at
+		r.startChannelProbe(ctx)
+	}
 	return nil
 }
 
@@ -245,6 +286,9 @@ func remoteChecks(ctx context.Context, r *Run) error {
 	if plan.Release {
 		return r.remoteRelease(ctx, plan, pre)
 	}
+	if r.Config.Update.Target != "" {
+		return r.targetNotRelease(ctx)
+	}
 	c := r.checkForUpdates(ctx, plan)
 	r.noteCheck(c)
 	return r.verdict(ctx, c, "")
@@ -306,15 +350,19 @@ func (r *Run) verdict(ctx context.Context, c hermes.UpdateCheck, nothing string)
 			if ctx.Err() != nil {
 				return errUpToDate
 			}
-			if why := r.repairBlocker(ctx, early); why != "" {
+			why := r.repairBlocker(ctx, early)
+			maint := r.maintainOffer(ctx, early)
+			if why != "" {
 				r.info("A repair is not offered: %s", strings.TrimSuffix(why, ".")+".")
-				return errUpToDate
+				if maint == "" {
+					return errUpToDate
+				}
 			}
-			again, err := r.offerRepair(ctx)
+			choice, err := r.offerRepair(ctx, why == "", maint)
 			if err != nil {
 				return err
 			}
-			if again {
+			if choice != choiceNone {
 				return nil
 			}
 		}
@@ -390,28 +438,115 @@ func (r *Run) noCommitPlan() *timings.Estimator {
 	return plan
 }
 
+// offerChoice is the answer of the up-to-date question.
+type offerChoice int
+
+const (
+	choiceNone     offerChoice = iota // any other key, the timeout or Ctrl+C
+	choiceRepair                      // R
+	choiceMaintain                    // M
+)
+
+// maintainOffer is the text of the M option ("" = not offered): maintenance
+// only makes sense when an offline hook is configured or a session database
+// could be compacted, and never from inside a Hermes chat (it closes Hermes).
+func (r *Run) maintainOffer(ctx context.Context, early earlyResult) string {
+	if r.chatEnv() != "" {
+		return ""
+	}
+	if _, ok := r.chatAncestor(early.procs); ok {
+		return ""
+	}
+	what := ""
+	switch {
+	case offlineHooksConfigured(r):
+		what = "your offline hooks run"
+		if !noBigStateDB(r) && r.compactWhyNot(ctx, true) == "" {
+			what += " and the session database can be compacted"
+		}
+	case !noBigStateDB(r) && r.compactWhyNot(ctx, true) == "":
+		what = "the session database can be compacted"
+	default:
+		return ""
+	}
+	return fmt.Sprintf("Press M for maintenance only: Hermes closes, %s, then Hermes reopens (no update), %s",
+		what, withRough(fmt.Sprintf("about %d min", minutes(r.maintainPlan().PlannedTotal("close"))), r.maintainPlan().RoughNote("close")))
+}
+
+// maintainPlan is the plan of a maintain run, on a copy of the estimator.
+func (r *Run) maintainPlan() *timings.Estimator {
+	var hist []timings.Record
+	r.withEst(func(e *timings.Estimator) { hist = e.History })
+	plan := timings.NewEstimator(timings.KindMaintain, timings.UpdateSteps(r.stepSeed()), hist, r.Config.Tunables, r.Clock)
+	for _, k := range maintainSkips {
+		plan.ExpectSkip(k, true)
+	}
+	return plan
+}
+
 // offerRepair is the one window of the up-to-date screen: R repairs this
 // install (the run goes on as if the Y of the close prompt was given; every
-// safety step still applies), anything else, Ctrl+C included, or the timeout
+// safety step still applies), M (when maintain is the text of that option)
+// runs maintenance only, anything else, Ctrl+C included, or the timeout
 // leaves things as they are.
-func (r *Run) offerRepair(ctx context.Context) (bool, error) {
+func (r *Run) offerRepair(ctx context.Context, repairOK bool, maintain string) (offerChoice, error) {
 	tun := r.Config.Tunables
-	plan := r.noCommitPlan()
-	text := fmt.Sprintf("Hermes is up to date. Press R to repair this install: Hermes closes and the update steps run again (dependencies, builds, gateway restart), %s. Any other key ends the run without repairing (it ends by itself in %s).",
-		withRough(fmt.Sprintf("about %d min", minutes(plan.PlannedTotal("close"))), plan.RoughNote("close")), ui.CountdownText(tun.ConfirmTimeoutS))
+	keys := []rune{}
+	var text string
+	if repairOK {
+		plan := r.noCommitPlan()
+		text = fmt.Sprintf("Hermes is up to date. Press R to repair this install: Hermes closes and the update steps run again (dependencies, builds, gateway restart), %s.",
+			withRough(fmt.Sprintf("about %d min", minutes(plan.PlannedTotal("close"))), plan.RoughNote("close")))
+		keys = append(keys, 'r')
+	} else {
+		text = "Hermes is up to date."
+	}
+	if maintain != "" {
+		text += " " + strings.TrimSuffix(maintain, ".") + "."
+		keys = append(keys, 'm')
+	}
+	end := "Any other key ends the run without repairing"
+	if !repairOK {
+		end = "Any other key ends the run"
+	}
+	text += fmt.Sprintf(" %s (it ends by itself in %s).", end, ui.CountdownText(tun.ConfirmTimeoutS))
 	r.drainInput()
-	// every key but R ends the window, as the text says
-	a, err := r.askSpec(ctx, ui.PromptSpec{Text: text, Keys: []rune{'r'}, Timeout: tun.ConfirmTimeout(), CountdownLabel: "ending in", AbortOnCtrlC: true, AnyKey: true}, text, true)
+	// every key but R and M ends the window, as the text says
+	a, err := r.askSpec(ctx, ui.PromptSpec{Text: text, Keys: keys, Timeout: tun.ConfirmTimeout(), CountdownLabel: "ending in", AbortOnCtrlC: true, AnyKey: true}, text, true)
 	if err != nil {
-		return false, err
+		return choiceNone, err
 	}
-	if a.Key != 'r' {
-		return false, nil
+	switch {
+	case a.Key == 'r' && repairOK:
+		r.goOnWithoutCommits(AgainRepair)
+		r.Facts.Confirmed = true
+		r.info("Repairing: Hermes closes and the update steps run again.")
+		return choiceRepair, nil
+	case a.Key == 'm' && maintain != "":
+		r.switchToMaintain()
+		return choiceMaintain, nil
 	}
-	r.goOnWithoutCommits(AgainRepair)
+	return choiceNone, nil
+}
+
+// switchToMaintain turns this run into a maintain run after the M answer:
+// the mode, the estimator's kind and the rest of the stage list (Execute swaps
+// it once the remote stage returns). The answer was the confirmation.
+func (r *Run) switchToMaintain() {
+	r.Mode = ModeMaintain
+	r.toMaintain = true
+	if r.Facts.DiskLow {
+		// The low-disk stop is about rebuilding the desktop app, which a
+		// maintenance does not do (the copy and the compaction check the disk
+		// against statedb.min_free_gb themselves, as `maintain` does).
+		r.Facts.DiskLow = false
+		r.note("free disk space is below what an update needs; a maintenance does not rebuild the desktop app, so it goes on (a copy or a compaction may be skipped)")
+	}
 	r.Facts.Confirmed = true
-	r.info("Repairing: Hermes closes and the update steps run again.")
-	return true, nil
+	r.withEst(func(e *timings.Estimator) { e.SetKind(timings.KindMaintain) })
+	r.expectMaintainSteps()
+	r.Log.Info("up-to-date screen: maintenance only")
+	r.info("Maintenance only: Hermes closes, your offline hooks run, then Hermes reopens. Nothing is updated.")
 }
 
 func kindText(v *bool, changed string) string {
@@ -503,7 +638,7 @@ func (r *Run) checkForUpdates(ctx context.Context, plan hermes.Plan) hermes.Upda
 	// The fallback check asks for the same branch the update installs
 	// (`--branch main`): a bare `--check` follows Hermes' own channel, which
 	// is stable on an official checkout and would answer for the wrong target.
-	res, err := r.Runner.Run(ctx, execx.Cmd{Argv: append([]string{in.Launcher}, plan.CheckArgv...), Timeout: checkTimeout, Env: utf8Env})
+	res, err := r.Runner.Run(ctx, execx.Cmd{Argv: append([]string{in.Launcher}, plan.CheckArgv...), Timeout: checkTimeout, Env: r.hermesUpdateEnv()})
 	if err != nil {
 		return hermes.UpdateCheck{Source: "git", Detail: err.Error()}
 	}
@@ -519,6 +654,32 @@ func (r *Run) checkForUpdates(ctx context.Context, plan hermes.Plan) hermes.Upda
 }
 
 var utf8Env = map[string]string{"PYTHONIOENCODING": "utf-8"}
+
+// hermesUpdateEnv is the environment of Hermes' `update --check` (release
+// and main-path check): utf8Env plus HermesEnv (the file token, so that
+// Hermes' own release lookup is not anonymous). Only those checks get it;
+// `hermes update` itself gets utf8Env only: it respawns gateways that keep
+// its environment, so the file token may not reach it. Tokens set in Safe
+// Update's own environment are inherited as usual. Without one, Hermes looks
+// its release up with a token in Hermes' own `.env`, or `gh auth token`, else
+// anonymous.
+func (r *Run) hermesUpdateEnv() map[string]string {
+	if r.HermesEnv == nil {
+		return utf8Env
+	}
+	extra := r.HermesEnv()
+	if len(extra) == 0 {
+		return utf8Env
+	}
+	m := make(map[string]string, len(utf8Env)+len(extra))
+	for k, v := range utf8Env {
+		m[k] = v
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
 
 // ---- 3 procs (§2.2 8-9) ----
 
@@ -646,7 +807,7 @@ func stageProcs(ctx context.Context, r *Run) error {
 	if err != nil {
 		return fmt.Errorf("process listing failed: %w", err)
 	}
-	if r.Mode == ModeUpdate {
+	if r.Mode != ModeCheck { // an update or maintenance would stop what runs this
 		if a, ok := r.chatAncestor(e.procs); ok {
 			r.Log.Info("updater started from inside Hermes", slog.String("signal", "ancestor"), slog.Int("ancestor_pid", a.PID), slog.String("class", r.classify(a)))
 			r.stop(insideChatMessage)
@@ -661,7 +822,7 @@ func stageProcs(ctx context.Context, r *Run) error {
 	r.Facts.Procs = r.count(e.procs)
 	r.recordGatewayBefore()
 	r.rows(ui.Row{Key: "running", Value: runningText(r.Facts.Procs)})
-	if r.Facts.Procs[hermes.ClassGateway] > 0 && r.Gateway != nil {
+	if r.Facts.Procs[hermes.ClassGateway] > 0 && r.Gateway != nil && r.Mode != ModeMaintain {
 		if !e.probed {
 			e.gate, e.info = r.Gateway.Probe(ctx)
 		}
@@ -824,7 +985,9 @@ func waitToClose(ctx context.Context, r *Run) error {
 		text := r.closePrompt(total)
 		asked := r.Clock.Now()
 		r.drainInput()
-		a, err := r.ask(ctx, text, []rune{'y', 'n', 'a', 'q', '\r', 0x1b}, tun.ConfirmTimeout(), "auto-cancel in")
+		// a repair's text says that any other key aborts, so every key does;
+		// the other questions ignore keys they do not list (D3)
+		a, err := r.askSpec(ctx, ui.PromptSpec{Text: text, Keys: []rune{'y', 'n', 'a', 'q', '\r', 0x1b}, Timeout: tun.ConfirmTimeout(), CountdownLabel: "auto-cancel in", AbortOnCtrlC: true, AnyKey: r.Facts.Again == AgainRepair}, text, false)
 		if err != nil {
 			return err
 		}
@@ -860,12 +1023,15 @@ func (r *Run) closePrompt(total time.Duration) string {
 	tun := r.Config.Tunables
 	est := withRough(fmt.Sprintf("about %d min", minutes(total)), r.roughNote("close"))
 	auto := ui.CountdownText(tun.ConfirmTimeoutS)
+	if r.Mode == ModeMaintain {
+		return fmt.Sprintf("Hermes will close for maintenance: your offline hooks run with Hermes closed and the gateway stopped, then Hermes reopens. Nothing is updated; that takes %s. Press Y to continue now, any other key to abort (auto-abort in %s).", est, auto)
+	}
 	prev := r.previousParen()
 	switch r.Facts.Again {
 	case AgainFinish:
 		return fmt.Sprintf("The last update did not finish%s%s. Hermes will close to finish it; that takes %s. Press Y to finish it now, any other key to abort (auto-abort in %s).", prev, r.triedText(), est, auto)
 	case AgainRepair:
-		return fmt.Sprintf("Hermes will close to repair this install: the update steps run again (dependencies, builds, gateway restart); that takes %s. Press Y to repair it now, any other key to abort (auto-abort in %s).", est, auto)
+		return fmt.Sprintf("This repairs the Hermes install: Hermes closes and the update steps run again (dependencies, builds, gateway restart); that takes %s. Press Y to start the repair. Any other key aborts, and nothing is changed (auto-abort in %s).", est, auto)
 	}
 	also := ""
 	if r.Facts.Previous != nil {
@@ -925,9 +1091,29 @@ func (r *Run) waitForIdle(ctx context.Context) (forced bool, err error) {
 
 // ---- 5 close (§2.7 4-6, §2.8 marker) ----
 
-func stageClose(ctx context.Context, r *Run) error {
-	r.logFinishingAttempt()
-	r.runHooks(ctx, config.HookPreClose, "unknown")
+func stageClose(ctx context.Context, r *Run) error { return r.closeHermes(ctx, true) }
+
+// stageCloseMaintain closes Hermes for a maintain run: nothing is updated,
+// so no "finishing" log line, no pre-close hooks (they prepare an update) and
+// above all no update marker (a run killed here must not leave an "unfinished
+// update" behind for the next run to find).
+func stageCloseMaintain(ctx context.Context, r *Run) error { return r.closeHermes(ctx, false) }
+
+// closeHermes closes the desktop app and the leftover backends and kernels.
+// forUpdate adds what only an update does: the finishing log line, the
+// pre-close hooks and the marker.
+func (r *Run) closeHermes(ctx context.Context, forUpdate bool) error {
+	// From here on this run owns the install: a second Safe Update run (and a
+	// watchdog that reads the lock) must keep out until everything is back.
+	// First of all, so that a run that loses the race neither writes its
+	// "finishing" log line nor runs its pre-close hooks.
+	if err := r.claimRunLock(ctx); err != nil {
+		return err
+	}
+	if forUpdate {
+		r.logFinishingAttempt()
+		r.runHooks(ctx, config.HookPreClose, "unknown", nil)
+	}
 	desk, err := r.procsOf(ctx, hermes.ClassDesktop)
 	if err != nil {
 		return err
@@ -984,7 +1170,9 @@ func stageClose(ctx context.Context, r *Run) error {
 	r.Facts.Closed = true
 	r.Facts.Estimate = r.plannedTotal("close")
 	r.Facts.TClose = r.Clock.Now()
-	r.claimMarker()
+	if forUpdate {
+		r.claimMarker()
+	}
 	return nil
 }
 
@@ -1021,14 +1209,27 @@ func (r *Run) claimMarker() {
 
 func stageUpdate(ctx context.Context, r *Run) error {
 	blocked := false
-	if r.Facts.Gate == hermes.GateBlocked {
+	if r.Config.Update.Target != "" {
+		// Pinned: Hermes installs the newest release, so ask again right
+		// before it runs; a release that appeared since pre-flight stops the
+		// update here, before the gateway is touched, through the same path
+		// as a gateway that would not stop (nothing updated, all restored).
+		if why := r.targetRecheck(ctx); why != "" {
+			blocked = true
+			r.Facts.TargetStop = why
+		}
+	}
+	if !blocked && r.Facts.Gate == hermes.GateBlocked {
 		ok := r.clearPauseGate(ctx, "blocked in pre-flight; stopping the gateway first")
 		blocked = !ok
-		r.Facts.GateStopped = ok
-		if ok {
-			r.Facts.GateLine = "stopped before the update (its lock could not be mapped), restarted after"
-		} else {
+		// The offline stop (or the compaction's) may have stopped it already:
+		// that stays true, and its card line stays.
+		r.Facts.GateStopped = r.Facts.GateStopped || ok
+		switch {
+		case !ok:
 			r.Facts.GateLine = "blocked: the gateway could not be stopped cleanly; nothing changed"
+		case r.Facts.GateLine == "":
+			r.Facts.GateLine = "stopped before the update (its lock could not be mapped), restarted after"
 		}
 	}
 	rc, out := 1, ""
@@ -1081,6 +1282,7 @@ func (r *Run) readApplyOutput(ctx context.Context, rc int, out string) {
 		r.Log.Info("hermes update: plugin catalog notice", slog.String("profile", n.Label), slog.Int("count", n.Count),
 			slog.String("plugins", strings.Join(n.Names, ",")), slog.Int("dropped_names", n.Dropped))
 	}
+	r.askOtherProfiles(ctx)
 	h, ok := hermes.ParseApplyHold(out)
 	if !ok {
 		return
@@ -1216,7 +1418,8 @@ func (r *Run) runUpdate(ctx context.Context) (int, string, error) {
 	// context must not hard-kill it mid-pull: only the timeout may, and then
 	// the whole tree goes (Python kill_tree), not just the launcher.
 	res, err := r.Runner.Stream(context.WithoutCancel(ctx), execx.Cmd{
-		Argv: argv, Dir: r.Facts.Install.Home, Timeout: r.Config.Tunables.UpdateTimeout(), ShowWindow: true, Env: utf8Env,
+		Argv: argv, Dir: r.Facts.Install.Home, Timeout: r.Config.Tunables.UpdateTimeout(), ShowWindow: true,
+		Env: utf8Env, // not hermesUpdateEnv: no file token for `hermes update`
 		KillTree: func(pid int) error {
 			return r.Platform.Procs.KillTree(context.WithoutCancel(ctx), platform.Process{PID: pid})
 		},
@@ -1404,6 +1607,14 @@ func stageVerify(ctx context.Context, r *Run) error {
 	})
 	r.Facts.Verified = res.OK
 	r.Facts.VerifyLine = res.Line
+	if res.NotApplied && res.CodeOK && (vrc == 0 || r.Verifier == nil) && r.Facts.Previous == nil && r.Facts.Again != AgainFinish &&
+		r.Facts.GW.NotStarted == "" && r.Facts.GW.RescueErr == "" {
+		// Hermes changed nothing and everything is back as it was: the
+		// summary may say so. Otherwise (gateway down, desktop build not
+		// verified, an earlier update still unfinished) the STOP line stays
+		// but the headline keeps pointing at RESULT.
+		r.Facts.NotApplied = res.Note
+	}
 	r.Facts.GW.Tolerated = res.RelaunchTolerated
 	if res.Note != "" {
 		r.stop("%s", res.Note)
@@ -1412,6 +1623,9 @@ func stageVerify(ctx context.Context, r *Run) error {
 		r.say(ui.LevelOK, "", "%s", res.Line)
 	} else {
 		r.say(ui.LevelResult, "", "%s. Full log: %s", res.Line, r.LogPath)
+	}
+	if r.Config.Update.Target != "" && r.Facts.TargetStop == "" {
+		r.targetAfterUpdate(ctx)
 	}
 	return nil
 }
@@ -1483,16 +1697,26 @@ func (r *Run) relaunchDue() bool {
 	case config.RelaunchNever:
 		return false
 	case config.RelaunchAlways:
-		return f.DesktopWas || (f.Verified && !r.Config.Run.Unattended && f.Install.Desktop != "")
+		return f.DesktopWas || (r.relaunchOK() && !r.Config.Run.Unattended && f.Install.Desktop != "")
 	}
 	return f.DesktopWas
 }
 
+// relaunchOK is the "verified" of desktop.relaunch: the update was verified,
+// or (maintain) the maintenance went through without a problem.
+func (r *Run) relaunchOK() bool {
+	if r.Mode == ModeMaintain {
+		return !r.maintainFailed()
+	}
+	return r.Facts.Verified
+}
+
 func stageRelaunch(ctx context.Context, r *Run) error {
 	r.relaunch(ctx)
-	if r.Facts.Relaunched {
+	if r.Facts.Relaunched && r.Mode != ModeMaintain {
 		// Runs on a hold too: pre-close ran and Hermes was closed and reopened.
-		r.runHooks(ctx, config.HookPostRelaunch, resultWord(r))
+		// Not after maintenance: post-relaunch hooks react to an update.
+		r.runHooks(ctx, config.HookPostRelaunch, resultWord(r), nil)
 	}
 	return nil
 }
@@ -1500,6 +1724,13 @@ func stageRelaunch(ctx context.Context, r *Run) error {
 func (r *Run) relaunch(ctx context.Context) {
 	r.relaunchTried = true
 	defer func() { r.Facts.TReopen = r.Clock.Now() }()
+	if r.owedDesktop {
+		if why := r.debtStartBlocked(ctx); why != "" {
+			r.warn("the desktop app was not reopened: %s", why)
+			r.Facts.NotReopened = "the maintenance that was killed earlier may have left a process with state.db open: " + why
+			return
+		}
+	}
 	exe := r.Facts.Install.Desktop
 	if exe == "" || !r.FileExists(exe) {
 		r.warn("desktop exe missing: %s (run: hermes desktop --force-build)", exe)
@@ -1582,6 +1813,418 @@ func resultWord(r *Run) string {
 	return "problem"
 }
 
+// noOfflineHooks skips the offline stage when no hook is configured for it
+// (or there is no runner, or Hermes is not closed: it never is not, past
+// the close stage, but the hooks' promise is "Hermes is offline").
+func noOfflineHooks(r *Run) bool {
+	return !r.Facts.Closed || !offlineHooksConfigured(r)
+}
+
+// hookTimeoutS is a hook's timeout_s, or the default of its point when it
+// names none (the config loader sets it; a test or a caller that builds hooks
+// by hand may not).
+func hookTimeoutS(h config.Hook) int {
+	if h.TimeoutS > 0 {
+		return h.TimeoutS
+	}
+	return config.DefaultTimeoutFor(h.When)
+}
+
+// offlineHooksConfigured: there is a runner and at least one offline hook.
+func offlineHooksConfigured(r *Run) bool {
+	return r.Hooks != nil && len(r.Config.HooksFor(config.HookOffline)) > 0
+}
+
+// hookHeartbeat is how often a running offline hook is reported (a variable
+// so a test need not wait a minute).
+var hookHeartbeat = 60 * time.Second
+
+// offlineKey is the card key of an offline hook's row: the same name as a
+// post-update hook of that name would have, told apart.
+func offlineKey(name string) string { return name + " (offline)" }
+
+// stageHooksOffline runs the offline hooks: the desktop app is closed, and
+// the gateway (which holds every state.db) is stopped here when it runs,
+// the same way the compaction stops it. It comes after the compaction, so
+// the compaction's verified copy, or the one made right before the hooks
+// (statedb.backup on), is the rollback point for what a hook changes.
+//
+// What the hooks are promised is checked, not assumed: a stop that cannot be
+// verified (process list unreadable, a live gateway Safe Update does not
+// recognise), a process that still holds the databases (desktop, backend,
+// kernel, gateway, or, on Windows, any process that has state.db, -wal or
+// -shm open) or a failed copy skips the hooks, with one warning and a row per
+// hook. The hooks run one at a time, and the same check is made after each of
+// them: a gateway that comes back while hook 1 runs (a supervisor, the desktop
+// app, `hermes gateway ensure`, a child the hook left) stops hook 2 and the
+// hooks after it from starting, each with a "skipped" row. Nothing here fails
+// an update; a maintain run reports it in its exit code. A non-nil error is
+// Ctrl+C (nothing updated yet; Hermes is reopened by the end-of-run steps).
+func stageHooksOffline(ctx context.Context, r *Run) error {
+	hooks := r.Config.HooksFor(config.HookOffline)
+	r.section("Offline hooks")
+	why := ""
+	if r.Facts.GateStopFailed {
+		why = "the gateway could not be stopped earlier in this run"
+	} else if ok, w := r.stopGatewayForOffline(ctx); !ok {
+		why = w
+	}
+	if why == "" && ctx.Err() == nil {
+		why = r.offlineHolders(ctx)
+	}
+	if why == "" && ctx.Err() == nil {
+		why = r.copyBeforeOfflineHooks(ctx)
+		if why == "" && ctx.Err() == nil {
+			// a copy takes minutes: look once more right before the hooks
+			why = r.offlineHolders(ctx)
+		}
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: interrupted before the offline hooks", apperr.ErrCancelled)
+	}
+	if why != "" {
+		r.skipOfflineHooks(hooks, why)
+		return nil
+	}
+	// Look again after EACH hook, whatever came out of it, exit 0 too: nothing
+	// keeps a gateway (a supervisor that restarts it, the desktop app) from
+	// coming back while a hook runs, and a hook that exits 0 says nothing
+	// about that. A killed hook's children may live on too (the kill takes the
+	// tree as it was listed). The next hook does not start while anything holds
+	// the databases.
+	var holder holderReport
+	checked := false
+	tally := r.runHooks(ctx, config.HookOffline, "unknown", func(HookOutcome) bool {
+		holder, checked = r.holdersNow(context.WithoutCancel(ctx)), true
+		return holder.text == ""
+	})
+	tally.total = len(hooks)
+	if !checked {
+		holder = r.holdersNow(context.WithoutCancel(ctx)) // no hook ran: still look
+	}
+	if ctx.Err() != nil {
+		var at, what string
+		switch {
+		case tally.cutName != "":
+			at, what = "the offline hook "+tally.cutName, "it was stopped part-way and may have changed the database"
+		case tally.ran == 0:
+			at, what = "the offline hooks (before the first one started)", "no hook had run"
+		case tally.ran >= tally.total:
+			at, what = "the offline hooks (after the last one finished)", "every hook had finished, and the database may have changed"
+		default:
+			at, what = "the offline hooks (between two hooks)", "the hooks that had run may have changed the database"
+		}
+		r.stop("Ctrl+C during %s; %s. %s; Hermes will be reopened.%s",
+			at, what, r.nothingRanText(), holderSuffix(holder.text))
+		if tally.ran == 0 {
+			return fmt.Errorf("%w: interrupted before the first offline hook", apperr.ErrCancelled)
+		}
+		return apperr.StoppedPartWay("interrupted during %s; the database may have changed", at)
+	}
+	if holder.text != "" {
+		what := "while the offline hooks ran, or right after: " + holder.text
+		if tally.timedOut {
+			what = "after the timed-out hook: " + holder.text
+		}
+		row := ui.Row{Key: "state.db", Value: "the hook ran with a holder present (" + what + ")", Verdict: ptr(ui.VerdictAttention)}
+		r.warn("an offline hook ran with state.db not free: %s", holder.text)
+		r.rows(row)
+		r.Facts.HookRows = append(r.Facts.HookRows, row)
+		r.Facts.OfflineProblems = append(r.Facts.OfflineProblems, "a gateway or process opened state.db while the offline hooks ran: "+holder.text)
+		r.Facts.GatewayMidHook = r.Facts.GatewayMidHook || holder.gateway
+		if tally.ran < len(hooks) {
+			after := ""
+			if tally.ran > 0 {
+				after = hooks[tally.ran-1].Name
+			}
+			r.skipRemainingOfflineHooks(hooks[tally.ran:], after, holder.text)
+		}
+	}
+	return nil
+}
+
+// skipRemainingOfflineHooks gives each hook that did not start a "skipped"
+// row: something held the databases after the hook before it.
+func (r *Run) skipRemainingOfflineHooks(rest []config.Hook, after, holder string) {
+	why := "a process held the session database after the hook before it (" + holder + ")"
+	if after != "" {
+		why = "a process held the session database after the offline hook " + after + " (" + holder + ")"
+	}
+	r.warn("the remaining %d offline hook(s) did not start: %s", len(rest), why)
+	for _, h := range rest {
+		row := ui.Row{Key: offlineKey(h.Name), Value: "skipped: " + why, Verdict: ptr(ui.VerdictAttention)}
+		r.rows(row)
+		r.Facts.HookRows = append(r.Facts.HookRows, row)
+	}
+	r.Facts.OfflineProblems = append(r.Facts.OfflineProblems, fmt.Sprintf("%d offline hook(s) did not start: %s", len(rest), why))
+}
+
+// nothingRanText is "The update was not run" or the maintain version.
+func (r *Run) nothingRanText() string {
+	if r.Mode == ModeMaintain {
+		return "The rest of the maintenance was not run"
+	}
+	return "The update was not run"
+}
+
+func holderSuffix(holder string) string {
+	if holder == "" {
+		return ""
+	}
+	return " " + holder + "."
+}
+
+// skipOfflineHooks is the one warning and the rows of a skip.
+func (r *Run) skipOfflineHooks(hooks []config.Hook, why string) {
+	r.warn("offline hooks skipped: they need state.db free, and %s", why)
+	for _, h := range hooks {
+		row := ui.Row{Key: offlineKey(h.Name), Value: "skipped: " + why, Verdict: ptr(ui.VerdictAttention)}
+		r.rows(row)
+		r.Facts.HookRows = append(r.Facts.HookRows, row)
+	}
+	r.Facts.OfflineProblems = append(r.Facts.OfflineProblems, "the offline hooks were skipped: "+why)
+}
+
+// holderReport is the answer of the holder check: text is "" when nothing is
+// known to hold the databases; gateway says a gateway is among the holders.
+// classified counts the Hermes processes (desktop, backend, kernel, gateway)
+// found; foreign are the findings that no classified process explains (a
+// gateway pid Safe Update does not recognise, a process with state.db open,
+// a file that could not be checked); unreadable says the process list could
+// not be read.
+type holderReport struct {
+	text       string
+	gateway    bool
+	classified int
+	foreign    []string
+	unreadable bool
+}
+
+// offlineHolders says what still holds the session databases (""= nothing
+// that Safe Update can see); see holdersNow.
+func (r *Run) offlineHolders(ctx context.Context) string { return r.holdersNow(ctx).text }
+
+// Probes of the database files: a file that is open for a moment (an
+// indexer, a virus scanner, a backup tool) is looked at again before it is
+// called a holder.
+const dbProbeTries = 3
+
+var dbProbePause = time.Second
+
+// holdersNow looks at what holds the session databases. It fails closed: a
+// process list that cannot be read counts as a holder, and so does a database
+// file the OS could not be asked about (access denied, a link). It looks at
+// the classified Hermes processes, at a live gateway pid in gateway_state.json
+// that is not classified (see stateGatewayPID), and, where the OS can say
+// (Windows), at the files themselves: a process Safe Update does not know (a
+// `hermes chat`, a dashboard, a backup tool) that has state.db, state.db-wal
+// or state.db-shm open is named by file. A file finding with no Hermes
+// process behind it is probed up to dbProbeTries times, dbProbePause apart,
+// before it counts: a classified Hermes process is a holder at once.
+func (r *Run) holdersNow(ctx context.Context) holderReport {
+	h := r.holdersScan(ctx)
+	if !h.unreadable && len(h.foreign) == 0 && r.Platform != nil && r.Platform.Procs != nil {
+		// nothing unknown has the databases open: the hook of an earlier,
+		// killed run is not writing (see gatewayStartAllowed)
+		r.holdersClean = true
+	}
+	return h
+}
+
+func (r *Run) holdersScan(ctx context.Context) holderReport {
+	r.holderChecks++
+	if r.Platform == nil || r.Platform.Procs == nil {
+		return holderReport{}
+	}
+	ps, err := r.procsOf(ctx, hermes.ClassDesktop, hermes.ClassBackend, hermes.ClassKernel, hermes.ClassGateway)
+	if err != nil {
+		return holderReport{text: "the process list could not be read, so it is not known whether anything still holds state.db", unreadable: true}
+	}
+	var held, foreign []string
+	var gateway bool
+	classified := map[int]bool{}
+	for _, p := range ps {
+		c := r.classify(p)
+		gateway = gateway || c == hermes.ClassGateway
+		held = append(held, fmt.Sprintf("%s (pid %d)", c, p.PID))
+		classified[p.PID] = true
+	}
+	if pid := r.stateGatewayPID(); pid > 0 && !classified[pid] && hermes.AliveFunc(r.Platform.Procs)(pid) {
+		gateway = true
+		foreign = append(foreign, fmt.Sprintf("a gateway (pid %d) that is not recognised as this install's", pid))
+	}
+	files := r.busyDBFiles()
+	for try := 1; try < dbProbeTries && len(ps) == 0 && len(foreign) == 0 && len(files) > 0 && transient(files); try++ {
+		if r.Sleep == nil || r.Sleep(ctx, dbProbePause) != nil {
+			break
+		}
+		files = r.busyDBFiles()
+	}
+	for _, f := range files {
+		foreign = append(foreign, f.text)
+	}
+	held = append(held, foreign...)
+	if len(held) == 0 {
+		return holderReport{}
+	}
+	return holderReport{text: "still held by " + strings.Join(held, ", "), gateway: gateway, classified: len(ps), foreign: foreign}
+}
+
+// transient: none of the findings is a link, which looking again cannot change.
+func transient(files []dbFinding) bool {
+	for _, f := range files {
+		if f.link {
+			return false
+		}
+	}
+	return true
+}
+
+// stateGatewayPID is the pid in gateway_state.json when it can still be a
+// running gateway: Hermes stamps its own pid into every record, the
+// "stopped" one included, so after a stop the file keeps a dead process's pid
+// that Windows may hand to another process. A record that says the gateway
+// stopped (or never started) names none; nor does one whose process was
+// created after the record was last written (it cannot be the writer).
+func (r *Run) stateGatewayPID() int {
+	if r.Gateway == nil {
+		return 0
+	}
+	st := r.Gateway.State()
+	if st.PID <= 0 {
+		return 0
+	}
+	switch st.GatewayState {
+	case "stopped", "startup_failed":
+		return 0
+	}
+	if r.Created != nil && st.UpdatedAt != "" {
+		if written, err := time.Parse(time.RFC3339Nano, st.UpdatedAt); err == nil {
+			started, ok := r.Created(st.PID)
+			if ok && started.After(written.Add(stateRecordSlack)) {
+				return 0
+			}
+			if !ok && r.CreateTimeReadable {
+				// a process this user cannot open is not the gateway Hermes
+				// started under this account (and a reused pid is mostly
+				// that): not a holder on the strength of the pid alone
+				return 0
+			}
+		}
+	}
+	return st.PID
+}
+
+// stateRecordSlack: how much later than the record a process may have been
+// created and still be its writer (clock rounding).
+const stateRecordSlack = 5 * time.Second
+
+// dbFile is one session database file the holder check looks at.
+type dbFile struct{ profile, path string }
+
+// stateDBFiles are the state.db files of every profile (or just the home's
+// when no database service is wired).
+func (r *Run) stateDBFiles() []dbFile {
+	home := r.Facts.Install.Home
+	if home == "" {
+		return nil
+	}
+	if r.StateDB == nil {
+		return []dbFile{{"default", filepath.Join(home, "state.db")}}
+	}
+	var out []dbFile
+	for _, d := range r.StateDB.Find(home) {
+		out = append(out, dbFile{d.Profile, d.Path})
+	}
+	return out
+}
+
+// dbFinding is one session database file that could not be shown to be free.
+type dbFinding struct {
+	text string
+	link bool // a link: not followed, so it cannot be checked at all
+}
+
+// busyDBFiles asks the OS whether another process has a session database file
+// open (platform.Access: an open for delete access with every share mode
+// fails with a sharing violation while a SQLite process has the file; nothing
+// is written). It fails closed: an existing file the probe could not open
+// (access denied, a link, any other error) is reported as unchecked. Only
+// "this OS has no probe" (macOS, Linux) is no finding.
+func (r *Run) busyDBFiles() []dbFinding {
+	if r.Platform == nil || r.Platform.Access == nil {
+		return nil
+	}
+	var out []dbFinding
+	for _, f := range r.stateDBFiles() {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			name := filepath.Base(f.path) + suffix
+			res := r.Platform.Access.Probe(f.path+suffix, platform.AccessModify)
+			switch {
+			case res.Missing:
+				// no such file (a -wal or -shm that is not there): nothing holds it
+			case res.Busy:
+				out = append(out, dbFinding{text: fmt.Sprintf("a process that has %s open (%s)", name, f.profile)})
+			case res.Denied:
+				// Also a file that is delete-pending: somebody has it open.
+				out = append(out, dbFinding{text: fmt.Sprintf("%s (%s) could not be checked: access was denied, so a process may have it open", name, f.profile)})
+			case res.Reparse:
+				out = append(out, dbFinding{text: fmt.Sprintf("%s (%s) is a link, which is not followed, so it could not be checked", name, f.profile), link: true})
+			case res.Err != nil && errors.Is(res.Err, platform.ErrNotSupported):
+				// this OS has no probe: no finding, only the process list counts
+			case res.Err != nil:
+				r.Log.Info("state.db file probe gave no answer", slog.String("profile", f.profile), slog.String("file", name), slog.String("error", res.Err.Error()))
+				out = append(out, dbFinding{text: fmt.Sprintf("%s (%s) could not be checked (%v)", name, f.profile, res.Err)})
+			}
+		}
+	}
+	return out
+}
+
+// copyBeforeOfflineHooks makes a verified copy of every session database
+// (any size) right before the hooks, when statedb.backup is on and the run has
+// no copy of it yet (the compaction's copy counts: it is older than the hook's
+// change too). The hooks are the user's own code and may delete sessions;
+// Hermes' own pre-update snapshot only comes after them. The copy keeps
+// statedb.min_free_gb free and replaces the older copy of that profile, so it
+// costs one database's worth of disk. A copy that cannot be made skips the
+// hooks ("" = go on): a run that promised a rollback point must not change the
+// data without one. statedb.backup: off is the way out.
+func (r *Run) copyBeforeOfflineHooks(ctx context.Context) string {
+	if r.StateDB == nil || !r.backupOn() || r.Facts.Install.Home == "" {
+		return ""
+	}
+	var need []statedb.DB
+	for _, d := range r.StateDB.Find(r.Facts.Install.Home) {
+		if !r.copiedAfterClose(d.Profile) {
+			need = append(need, d)
+		}
+	}
+	if len(need) == 0 {
+		return ""
+	}
+	stamp := r.Clock.Now().Format("20060102-150405")
+	var good, bad []string
+	for _, d := range need {
+		cr, err := r.copyOne(ctx, d, stamp)
+		if err != nil {
+			return "" // Ctrl+C; the caller sees ctx.Err()
+		}
+		r.Facts.OfflineCopies = append(r.Facts.OfflineCopies, cr)
+		if cr.Note != "" {
+			bad = append(bad, d.Profile+" "+cr.Note)
+		} else {
+			good = append(good, fmt.Sprintf("%s (%s)", d.Profile, statedb.FormatSize(cr.Size)))
+		}
+	}
+	if len(bad) > 0 {
+		r.extraRow("state.db copy", "before the offline hooks: "+strings.Join(bad, "; "), ptr(ui.VerdictAttention))
+		return "Safe Update could not make its verified copy first (" + strings.Join(bad, "; ") + "), and the hooks change the database (statedb.backup: off runs them without a copy)"
+	}
+	r.extraRow("state.db copy", "verified copy before the offline hooks, the rollback point for what they change: "+strings.Join(good, ", ")+" in backups\\"+stateDBDir, ptr(ui.VerdictGood))
+	return ""
+}
+
 // stageHooks runs the post-update hooks: after a verified update, with
 // Hermes still closed, before the relaunch stage. post-relaunch hooks run
 // at the end of stageRelaunch.
@@ -1593,7 +2236,7 @@ func stageHooks(ctx context.Context, r *Run) error {
 		return nil
 	}
 	if r.Facts.Verified {
-		r.runHooks(ctx, config.HookPostUpdate, resultWord(r))
+		r.runHooks(ctx, config.HookPostUpdate, resultWord(r), nil)
 	}
 	return nil
 }
@@ -1634,10 +2277,12 @@ func absOrEmpty(p string) string {
 // always set; an unknown value is the empty string.
 //
 //	HERMES_SAFE_UPDATE_STAGE    the hook's `when` value
-//	HERMES_SAFE_UPDATE_RESULT   verified | problem | unknown (pre-close)
+//	HERMES_SAFE_UPDATE_RESULT   verified | problem | unknown (pre-close, offline)
 //	HERMES_SAFE_UPDATE_HOME     the Hermes home (the root, not a profile)
 //	HERMES_SAFE_UPDATE_CHECKOUT the source checkout being updated
 //	HERMES_SAFE_UPDATE_PYTHON   Hermes' managed Python, looked up now
+//	HERMES_SAFE_UPDATE_MODE     update | maintain (a maintain run only runs
+//	                            offline hooks)
 func (r *Run) hookEnv(when config.HookWhen, result string) map[string]string {
 	in := r.Facts.Install
 	python := in.Python
@@ -1646,39 +2291,144 @@ func (r *Run) hookEnv(when config.HookWhen, result string) map[string]string {
 		// replaces the interpreter (its folder name carries a version).
 		python = r.ManagedPython()
 	}
+	mode := "update"
+	if r.Mode == ModeMaintain {
+		mode = "maintain"
+	}
 	return map[string]string{
 		"HERMES_SAFE_UPDATE_STAGE":    string(when),
 		"HERMES_SAFE_UPDATE_RESULT":   result,
 		"HERMES_SAFE_UPDATE_HOME":     absOrEmpty(in.Home),
 		"HERMES_SAFE_UPDATE_CHECKOUT": absOrEmpty(in.Checkout),
 		"HERMES_SAFE_UPDATE_PYTHON":   absOrEmpty(python),
+		"HERMES_SAFE_UPDATE_MODE":     mode,
 	}
 }
 
-// runHooks runs one point's hooks; problems are WARN rows only.
-func (r *Run) runHooks(ctx context.Context, when config.HookWhen, result string) {
+// hookTally is what one point's hooks did, for the caller that must react.
+type hookTally struct {
+	failed   bool   // a hook exited non-zero (not cut off by Ctrl+C)
+	timedOut bool   // a hook was killed by its timeout
+	cutName  string // the hook Ctrl+C cut off ("" = none)
+	ran      int    // hooks that were started (their outcomes came back)
+	total    int    // hooks configured for the point (set by the offline stage)
+}
+
+// runHooks runs one point's hooks; problems are WARN rows only. At the offline
+// point the rows say "(offline)", carry an attention verdict when something
+// went wrong, and every hook problem is recorded for a maintain run's exit
+// code. Ctrl+C marks only the hook that was cut off as interrupted; the rows
+// of hooks that finished stay.
+func (r *Run) runHooks(ctx context.Context, when config.HookWhen, result string, each func(HookOutcome) bool) hookTally {
+	var t hookTally
 	if r.Hooks == nil {
-		return
+		return t
 	}
-	outs := r.Hooks.Run(ctx, when, r.hookEnv(when, result))
-	for _, o := range outs {
-		switch {
-		case o.TimedOut:
-			r.warn("hook %s timed out after %s", o.Name, fmtDuration(o.Took))
-		case o.ExitCode != 0:
-			r.warn("hook %s failed (exit %d): %s", o.Name, o.ExitCode, o.LastLine)
+	offline := when == config.HookOffline
+	if offline {
+		defer r.announceOfflineHooks(ctx)()
+	}
+	outs := r.Hooks.Run(ctx, when, r.hookEnv(when, result), each)
+	t.ran = len(outs)
+	attn := func(bad bool) *ui.Verdict {
+		if offline && bad {
+			return ptr(ui.VerdictAttention)
+		}
+		return nil
+	}
+	for i, o := range outs {
+		key := o.Name
+		if offline {
+			key = offlineKey(o.Name)
 		}
 		val := o.LastLine
 		if val == "" {
 			val = "done"
 		}
-		if o.TimedOut {
+		bad := false
+		switch {
+		case ctx.Err() != nil && i == len(outs)-1 && (o.ExitCode != 0 || o.TimedOut):
+			// Ctrl+C killed this hook: the run is ending, not a hook failure.
+			r.info("hook %s interrupted", o.Name)
+			t.cutName = o.Name
+			val, bad = "interrupted (stopped part-way; it may have changed the database)", true
+		case o.TimedOut:
+			r.warn("hook %s timed out after %s", o.Name, fmtDuration(o.Took))
+			if offline {
+				r.info("raise timeout_s on the hook %s in safe-update.yaml to allow it longer (the default for offline hooks is %d min)", o.Name, config.DefaultOfflineHookTimeoutS/60)
+			}
+			t.timedOut, bad = true, true
 			val = "timed out"
+			r.logHookTail(o, true)
+		case o.ExitCode != 0:
+			r.warn("hook %s failed (exit %d): %s", o.Name, o.ExitCode, o.LastLine)
+			t.failed, bad = true, true
+			if offline {
+				val = fmt.Sprintf("failed (exit %d): %s", o.ExitCode, val)
+			}
+			r.logHookTail(o, true)
+		default:
+			r.logHookTail(o, false)
 		}
-		row := ui.Row{Key: o.Name, Value: val}
+		if offline && bad {
+			r.Facts.OfflineProblems = append(r.Facts.OfflineProblems, "the offline hook "+o.Name+" did not finish: "+val)
+		}
+		row := ui.Row{Key: key, Value: val, Verdict: attn(bad)}
+		if t.cutName == o.Name && ctx.Err() != nil && !offline {
+			continue // a cut hook of another point: the info line is all it gets
+		}
 		r.rows(row)
 		r.Facts.HookRows = append(r.Facts.HookRows, row)
 	}
+	return t
+}
+
+// logHookTail writes the end of a hook's output to the log: at info for a
+// hook that failed or timed out, at debug otherwise (the output can name
+// sessions, and the log is pasted into bug reports).
+func (r *Run) logHookTail(o HookOutcome, problem bool) {
+	if o.Tail == "" {
+		return
+	}
+	if problem {
+		r.Log.Info("hook output (end): "+o.Name, slog.String("tail", o.Tail))
+		return
+	}
+	r.Log.Debug("hook output (end): "+o.Name, slog.String("tail", o.Tail))
+}
+
+// announceOfflineHooks says what is about to run and for how long it may, and
+// keeps saying that it is still running (an offline hook takes minutes; the
+// hook's own output is not shown). The result stops the heartbeat.
+func (r *Run) announceOfflineHooks(ctx context.Context) func() {
+	hooks := r.Config.HooksFor(config.HookOffline)
+	var parts []string
+	for _, h := range hooks {
+		parts = append(parts, fmt.Sprintf("%s (allowed up to %d min)", h.Name, max(1, hookTimeoutS(h)/60)))
+	}
+	if len(parts) == 0 {
+		return func() {}
+	}
+	r.info("running offline hook(s): %s; their output is not shown here, only the last line on the card", strings.Join(parts, ", "))
+	started := r.Clock.Now()
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(hookHeartbeat)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				r.info("  (offline hooks still running: %d min so far)", int(r.Clock.Now().Sub(started).Minutes()))
+			}
+		}
+	}()
+	return func() { close(done); <-finished }
 }
 
 // ---- 13 summary (§2.12) ----
@@ -1862,15 +2612,27 @@ func (r *Run) appRow() string {
 	case f.DesktopWas:
 		return ""
 	case r.Config.Run.Unattended:
-		why = "it was closed when the update started, and unattended runs only reopen an app they closed"
-	case !f.Verified:
+		why = "it was closed when " + r.runWord() + " started, and unattended runs only reopen an app they closed"
+	case f.NotApplied != "":
+		why = "it was closed when the update started, and Hermes changed nothing"
+	case !r.relaunchOK() && r.Mode == ModeMaintain:
+		why = "it was closed when maintenance started, and the maintenance had a problem"
+	case !f.Verified && r.Mode != ModeMaintain:
 		why = "it was closed when the update started, and the update is not verified"
 	case pol == config.RelaunchAlways:
 		return "" // due, so a failure above would have set NotReopened
 	default:
-		why = "it was closed when the update started; set desktop.relaunch: always to reopen it"
+		why = "it was closed when " + r.runWord() + " started; set desktop.relaunch: always to reopen it"
 	}
 	return "not reopened (" + why + ")"
+}
+
+// runWord is "the update" or "maintenance", for the sentences shared by both.
+func (r *Run) runWord() string {
+	if r.Mode == ModeMaintain {
+		return "maintenance"
+	}
+	return "the update"
 }
 
 func addRow(rows []ui.Row, k, v string) []ui.Row {
@@ -1904,12 +2666,42 @@ func stageUpdateSummary(ctx context.Context, r *Run) error {
 		headline = done + "."
 	}
 	switch {
+	case f.TargetStop != "" && f.TargetUnchecked:
+		// The re-check gave no answer: nothing is known against the pin.
+		again := "Run Safe Update again."
+		if f.Again == AgainRepair {
+			again = "Run the repair again."
+		}
+		headline = "Nothing was updated: the pinned release " + r.Config.Update.Target + " could not be confirmed (" + f.TargetStop + "). " + again
+	case f.TargetStop != "":
+		// The pin's re-check right before `hermes update` refused it.
+		headline = "Nothing was updated: the pinned release " + r.Config.Update.Target + " is no longer the one Hermes would install (" + f.TargetStop + ")."
+	case f.TargetOvershoot != "":
+		headline = "Hermes went newer than the pin " + r.Config.Update.Target + ": see the Target row."
+	case !f.Verified && f.NotApplied != "":
+		// Hermes stopped before changing anything and said so.
+		headline = "Hermes stopped before changing anything: see STOP above."
 	case !f.Verified:
 		headline = "The update needs attention: see RESULT above."
+	case f.TargetMissed:
+		what := done // a held build: "Hermes did not update: ..."
+		switch {
+		case heldNoUpdate:
+		case f.Again == AgainFinish:
+			what = "Unfinished update finished"
+		case f.Again == AgainRepair:
+			what = "Repair finished"
+		default:
+			what = "Hermes updated"
+		}
+		headline = what + ", but the pinned release " + r.Config.Update.Target + " is not confirmed: see the Target row."
 	case len(unfinished) == 1:
 		headline = done + ", but 1 step did not finish."
 	case len(unfinished) > 1:
 		headline = fmt.Sprintf("%s, but %d steps did not finish.", done, len(unfinished))
+	}
+	if !f.Verified && f.TargetMissed {
+		headline += " The pinned release " + r.Config.Update.Target + " is not confirmed."
 	}
 	var rows []ui.Row
 	if f.HermesHeld != nil {
@@ -1926,6 +2718,15 @@ func stageUpdateSummary(ctx context.Context, r *Run) error {
 		rows = addRow(rows, "Version", f.HeadShort+"  (unchanged; no new commits)")
 	}
 	rows = addRow(rows, "Channel", r.channelRow())
+	if f.TargetStop != "" {
+		rows = append(rows, ui.Row{Key: "Target", Value: f.TargetLine, Verdict: ptr(ui.VerdictAttention)})
+	} else if f.TargetAfter != "" {
+		v := ui.VerdictAttention
+		if f.TargetOvershoot != "" {
+			v = ui.VerdictBad
+		}
+		rows = append(rows, ui.Row{Key: "Target", Value: f.TargetAfter, Verdict: ptr(v)})
+	}
 	rows = addRow(rows, "Newer", r.newerRow(ctx))
 	if !f.TClose.IsZero() {
 		took := r.Facts.TReopen.Sub(f.TClose)
@@ -1972,6 +2773,7 @@ func stageUpdateSummary(ctx context.Context, r *Run) error {
 	rows = append(rows, r.extraRows()...)
 	rows = addRow(rows, "Gateway", f.GateLine)
 	rows = append(rows, r.gatewayRows()...)
+	rows = append(rows, r.gatewayShortfallNow(ctx)...)
 	if lr, ok := r.launcherRow(); ok {
 		rows = append(rows, lr)
 	}
@@ -1983,10 +2785,22 @@ func stageUpdateSummary(ctx context.Context, r *Run) error {
 		rows = addRow(rows, "Warnings", fmt.Sprintf("%d (see above)", f.Warnings))
 	}
 	rows = addRow(rows, "Log", r.LogPath)
-	r.summary(ui.Card{OK: ptr(f.Verified), Headline: headline, Rows: rows})
+	r.summary(ui.Card{OK: ptr(f.Verified && f.TargetOvershoot == "" && !f.TargetMissed), Headline: headline, Rows: rows})
 	r.offerMirror(ctx)
+	if f.TargetStop != "" && f.TargetUnchecked {
+		return fmt.Errorf("%w: target %s could not be confirmed: %s", apperr.ErrPreflightStop, r.Config.Update.Target, f.TargetStop)
+	}
+	if f.TargetStop != "" {
+		return fmt.Errorf("%w: target %s not reachable: %s", apperr.ErrPreflightStop, r.Config.Update.Target, f.TargetStop)
+	}
+	if f.TargetOvershoot != "" {
+		return fmt.Errorf("%w: Hermes went to %s, newer than the pin %s", apperr.ErrUpdateProblem, f.TargetOvershoot, r.Config.Update.Target)
+	}
 	if !f.Verified {
 		return fmt.Errorf("%w: %s", apperr.ErrUpdateProblem, f.VerifyLine)
+	}
+	if f.TargetMissed {
+		return fmt.Errorf("%w: %s", apperr.ErrUpdateProblem, f.TargetAfter)
 	}
 	return nil
 }

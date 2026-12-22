@@ -24,6 +24,7 @@ const xBaseConfig = `memory:
 plugins:
   enabled:
     - memory-demo
+    - notes-demo
   disabled: []
 `
 
@@ -40,6 +41,7 @@ const (
 // xs is what the scripted Hermes answers to the extras commands.
 type xs struct {
 	plugins, skills, doctor, pmUpdate string
+	list                              string        // `hermes plugins list --json`; "" = this Hermes cannot say
 	pluginsRes                        *execx.Result // replaces plugins (timeouts)
 	updateRes                         func(h *harness) execx.Result
 	skillsUpd                         execx.Result
@@ -74,6 +76,12 @@ func extrasHarness(t *testing.T) (*harness, *xs, *[]ui.Card) {
 			return *s.pluginsRes
 		}
 		return execx.Result{Output: s.plugins}
+	})
+	h.runner.OnFunc([]string{tLauncher, "plugins", "list", "--json"}, func(execx.Cmd) execx.Result {
+		if s.list == "" {
+			return execx.Result{Code: 2, Output: "unrecognized arguments: --json"}
+		}
+		return execx.Result{Output: s.list}
 	})
 	h.runner.OnFunc([]string{tLauncher, "skills", "check"}, func(execx.Cmd) execx.Result { return execx.Result{Output: s.skills} })
 	h.runner.OnFunc([]string{tLauncher, "pm", "doctor"}, func(execx.Cmd) execx.Result {
@@ -239,7 +247,11 @@ func TestExtrasCheckModeReportsAndListsToolVersions(t *testing.T) {
 	c := lastCard(t, cards)
 	wantRow(t, c, "Plugins", "1 update: memory-demo", "check only")
 	wantRow(t, c, "Tools", "git: files changed since install", "see log")
-	r := wantRow(t, c, "Newer tools", "5 newer", "node 1.0.0", "+1 more", "listed only")
+	// the harness checkout has no pm/lock.json: no pin claim at all
+	r := wantRow(t, c, "Newer tools", "5 newer", "node 1.0.0", "+1 more")
+	if strings.Contains(r.Value, "pinned") || strings.Contains(r.Value, "nothing to do") {
+		t.Errorf("a pin claim without Hermes' lock file: %q", r.Value)
+	}
 	if strings.Contains(r.Value, "opt-tool") {
 		t.Errorf("a tool that is not installed here is listed: %q", r.Value)
 	}
@@ -651,4 +663,184 @@ func writeInstallRecord(t *testing.T, home, body string) {
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A plugin that is switched off in config.yaml is not offered, not applied
+// and not a warning, though Hermes' check says update=true for it.
+func TestExtrasDisabledPluginsAreNeitherOfferedNorWarned(t *testing.T) {
+	const offJSON = `[{"name": "google", "class": "catalog", "current": "01", "latest": "89", "update_available": true, "needs_fixing": null, "reason": ""},
+ {"name": "hermes-mobile-app-connector", "class": "catalog", "current": "01", "latest": "89", "update_available": true, "needs_fixing": null, "reason": ""}]`
+	h, s, cards := extrasHarness(t)
+	s.plugins, s.skills = offJSON, xSkillsCurrent
+	s.list = `[{"name": "google", "status": "disabled"}, {"name": "hermes-mobile-app-connector", "status": "not enabled"}]`
+	var logs strings.Builder
+	h.logSink = &logs
+	if err := os.WriteFile(filepath.Join(h.extrasHome, "config.yaml"), []byte("memory:\n  provider: ''\nplugins:\n  enabled:\n    - google\n  disabled:\n    - google\n    - hermes-mobile-app-connector\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.con.Keys = []platform.Key{key('x')}
+	if err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	if h.xRanAny("plugins", "update") || strings.Contains(h.output(), "Update google") || strings.Contains(h.output(), "WARN") {
+		t.Errorf("a disabled plugin was offered, updated or warned about\n%s", h.output())
+	}
+	for _, n := range []string{"google", "hermes-mobile-app-connector"} {
+		if c := strings.Count(logs.String(), "plugin "+n+" is switched off"); c != 1 {
+			t.Errorf("%s: %d INFO lines about being skipped, want exactly 1\n%s", n, c, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "disabled, not offered") {
+		t.Errorf("the run logs it a second time\n%s", logs.String())
+	}
+	r := wantRow(t, lastCard(t, cards), "Plugins", "google, hermes-mobile-app-connector: disabled, not updated")
+	if r.Verdict == nil || *r.Verdict != ui.VerdictGood {
+		t.Errorf("verdict = %v, want Good (explicit: no keyword colouring)", r.Verdict)
+	}
+}
+
+func TestExtrasEnabledPluginIsStillOfferedBesideADisabledOne(t *testing.T) {
+	h, s, cards := extrasHarness(t)
+	s.plugins = `[{"name": "memory-demo", "class": "catalog", "current": "0123456789abcdef", "latest": "89abcdef01234567", "update_available": true, "needs_fixing": null, "reason": ""},
+ {"name": "google", "class": "catalog", "current": "01", "latest": "89", "update_available": true, "needs_fixing": null, "reason": ""}]`
+	s.skills = xSkillsCurrent
+	s.list = `[{"name": "memory-demo", "status": "enabled"}, {"name": "google", "status": "disabled"}]`
+	if err := os.WriteFile(filepath.Join(h.extrasHome, "config.yaml"), []byte("memory:\n  provider: 'memory-demo'\nplugins:\n  enabled:\n    - memory-demo\n  disabled:\n    - google\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.con.Keys = []platform.Key{key('y'), key('x')}
+	if err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	if h.xRan("plugins", "update", "memory-demo") != 1 || h.xRanAny("plugins", "update") && h.xRan("plugins", "update", "google") != 0 {
+		t.Errorf("wrong plugin updates\n%s", h.output())
+	}
+	r := wantRow(t, lastCard(t, cards), "Plugins", "1 of 1 updated", "memory-demo", "google: disabled, not updated")
+	if r.Verdict == nil || *r.Verdict != ui.VerdictGood {
+		t.Errorf("verdict = %v", r.Verdict)
+	}
+}
+
+func TestExtrasSkillsHermesSkippedAreNotReportedAsUpdated(t *testing.T) {
+	const out = "Skipping: reddit-reading \u2014 you have local edits (update would overwrite them).\r\n1 skill(s) kept your local edits: reddit-reading.\r\nOverwrite with: hermes skills update <name> --force\r\n"
+	t.Run("all skipped", func(t *testing.T) {
+		h, s, cards := extrasHarness(t)
+		s.skills = strings.ReplaceAll(xSkillsUpdate, "demo-skill", "reddit-reading")
+		s.skillsUpd = execx.Result{Output: out}
+		s.plugins = xPluginsCurrent
+		h.con.Keys = []platform.Key{key('y'), key('x')}
+		if err := h.run(); err != nil {
+			t.Fatal(err)
+		}
+		r := wantRow(t, lastCard(t, cards), "Skills", "reddit-reading: not updated, you edited it", "--force")
+		if strings.Contains(r.Value, "updated;") || strings.Contains(r.Value, "— updated") || r.Verdict != nil {
+			t.Errorf("row = %+v", r)
+		}
+		if strings.Contains(h.output(), "WARN") {
+			t.Errorf("informational, no warning\n%s", h.output())
+		}
+	})
+	t.Run("some updated", func(t *testing.T) {
+		h, s, cards := extrasHarness(t)
+		s.skills = strings.Replace(strings.ReplaceAll(xSkillsUpdate, "1 update(s)", "2 update(s)"), "│ demo-skill │ official │ update_available │\n", "│ demo-skill │ official │ update_available │\n│ reddit-reading │ official │ update_available │\n", 1)
+		s.skillsUpd = execx.Result{Output: "Updating: demo-skill\n" + out}
+		s.plugins = xPluginsCurrent
+		h.con.Keys = []platform.Key{key('y'), key('x')}
+		if err := h.run(); err != nil {
+			t.Fatal(err)
+		}
+		wantRow(t, lastCard(t, cards), "Skills", "updated: demo-skill", "reddit-reading: not updated")
+	})
+}
+
+// Hermes' own notice after a repair names plugins that are disabled (it
+// compares catalog pins, not the enable state). The row must stay calm.
+func TestExtrasRepairNoticeNamingADisabledPluginIsNoWarning(t *testing.T) {
+	const notice = "  → 1 plugin update(s) from the new catalog in this profile: google\n    apply: hermes plugins update   (or turn on: hermes plugins auto-update on)\n"
+	const current = `{"name": "memory-demo", "class": "catalog", "current": "01", "latest": "01", "update_available": false, "needs_fixing": null, "reason": ""}`
+	for _, c := range []struct{ name, google string }{
+		{"with an update", `{"name": "google", "class": "catalog", "current": "01", "latest": "89", "update_available": true, "needs_fixing": null, "reason": ""}`},
+		{"current", `{"name": "google", "class": "catalog", "current": "01", "latest": "01", "update_available": false, "needs_fixing": null, "reason": ""}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, s, cards := extrasHarness(t)
+			s.plugins, s.skills = "["+current+","+c.google+"]", xSkillsCurrent
+			s.list = `[{"name": "memory-demo", "status": "enabled"}, {"name": "google", "status": "disabled"}]`
+			h.onUpdate(0, "→ Fetching updates\n✓ Update complete!\n"+notice, true)
+			h.con.Keys = []platform.Key{key('r')}
+			if err := h.run(); err != nil {
+				t.Fatalf("run: %v\n%s", err, h.output())
+			}
+			card := lastCard(t, cards)
+			if !strings.Contains(card.Headline, "Repair finished") {
+				t.Fatalf("headline %q\n%s", card.Headline, h.output())
+			}
+			r := wantRow(t, card, "Plugins", "up to date")
+			for _, bad := range []string{"did not find current", "not checked by Safe Update", "Hermes lists", "apply: hermes plugins update <name>", "found it current"} {
+				if strings.Contains(r.Value, bad) {
+					t.Errorf("row %q has %q", r.Value, bad)
+				}
+			}
+			if strings.Contains(r.Value, "disabled, not updated") && (r.Verdict == nil || *r.Verdict != ui.VerdictGood) || r.Verdict != nil && *r.Verdict != ui.VerdictGood {
+				t.Errorf("verdict = %v, want Good", r.Verdict)
+			}
+			if strings.Contains(h.output(), "WARN") {
+				t.Errorf("a warning for a disabled plugin\n%s", h.output())
+			}
+		})
+	}
+}
+
+// An off plugin whose check says needs_fixing gets no attention mark either.
+func TestExtrasDisabledPluginThatNeedsFixingIsNotAnAttentionRow(t *testing.T) {
+	h, s, cards := extrasHarness(t)
+	s.plugins = `[{"name": "google", "class": "catalog", "current": "01", "latest": "01", "update_available": false, "needs_fixing": "install record is missing", "reason": ""}]`
+	s.skills = xSkillsCurrent
+	s.list = `[{"name": "google", "status": "not enabled"}]`
+	h.con.Keys = []platform.Key{key('x')}
+	if err := h.run(); err != nil {
+		t.Fatal(err)
+	}
+	r := wantRow(t, lastCard(t, cards), "Plugins", "up to date")
+	if r.Verdict != nil || strings.Contains(r.Value, "install record") {
+		t.Errorf("row = %+v", r)
+	}
+}
+
+func TestExtrasSkillsOutcomesFromHermesOwnLines(t *testing.T) {
+	const edited = "Skipping: reddit-reading \u2014 you have local edits (update would overwrite them).\n"
+	const three = "┌──┐\n│ Name │ Source │ Status │\n├──┤\n│ demo-skill │ official │ update_available │\n│ reddit-reading │ official │ update_available │\n│ vanished │ official │ update_available │\n└──┘\n3 update(s) available across 3 checked skill(s)\n"
+	run := func(t *testing.T, res execx.Result) (ui.Row, *harness) {
+		h, s, cards := extrasHarness(t)
+		s.skills, s.skillsUpd, s.plugins = three, res, xPluginsCurrent
+		h.con.Keys = []platform.Key{key('y'), key('x')}
+		if err := h.run(); err != nil {
+			t.Fatal(err)
+		}
+		return wantRow(t, lastCard(t, cards), "Skills"), h
+	}
+	t.Run("updated list is Hermes' own, not the check's", func(t *testing.T) {
+		r, _ := run(t, execx.Result{Output: edited + "Updating: demo-skill\nUpdated 1 skill(s).\n1 skill(s) kept your local edits: reddit-reading.\n"})
+		if !strings.Contains(r.Value, "updated: demo-skill; reddit-reading: not updated, you edited it") || strings.Contains(r.Value, "vanished") || r.Verdict != nil {
+			t.Errorf("row = %+v", r)
+		}
+	})
+	t.Run("lines that disagree fall back to the check minus the kept", func(t *testing.T) {
+		r, _ := run(t, execx.Result{Output: edited + "Updating: demo-skill\nUpdating: odd\nUpdated 1 skill(s).\n1 skill(s) kept your local edits: reddit-reading.\n"})
+		if !strings.Contains(r.Value, "updated: demo-skill, vanished; reddit-reading: not updated") || r.Verdict != nil {
+			t.Errorf("row = %+v", r)
+		}
+	})
+	t.Run("marker but no names is neutral, never a Good verdict", func(t *testing.T) {
+		r, h := run(t, execx.Result{Output: "2 skill(s) kept your local edits (see above)\n"})
+		if r.Verdict != nil || !strings.Contains(r.Value, "some skills you edited were not updated") || strings.Contains(h.output(), "WARN") {
+			t.Errorf("row = %+v", r)
+		}
+	})
+	t.Run("a failure still names the skills Hermes kept", func(t *testing.T) {
+		r, _ := run(t, execx.Result{Code: 1, Output: edited + "Updating: demo-skill\nNot updated: demo-skill (see the messages above).\n1 skill(s) kept your local edits: reddit-reading.\n"})
+		if r.Verdict == nil || *r.Verdict != ui.VerdictBad || !strings.Contains(r.Value, "NOT updated") || !strings.Contains(r.Value, "kept because you edited it: reddit-reading") {
+			t.Errorf("row = %+v", r)
+		}
+	})
 }

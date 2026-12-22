@@ -14,6 +14,9 @@ install without cutting off running work:
 1. checks that an update exists and that it is safe to start,
 2. waits until no session is busy (asks before stopping anything),
 3. closes the desktop app gracefully (force only after a timeout),
+   then, only if configured, runs the user's `offline` hooks with the gateway
+   stopped and a checked-free `state.db` (between the optional compaction and
+   the update),
 4. runs `hermes update --yes --keep-stash` for the update channel in use (`--branch main` on main; D19),
 5. verifies the result (a gateway that ran before runs the new code, desktop build verified; D21),
 6. backs up and migrates the desktop's UI settings when the renderer origin
@@ -46,7 +49,7 @@ checkout that also has a packaged app installed is still a checkout
 | windows/amd64 (Windows 10) | yes | unit-tested; one real unattended update (started by a scheduled task) ran and verified on Windows 10 22H2 amd64, and the Start-menu and Ctrl+K launches were tried. The settings migration was run in a sandbox on a copy of a real desktop settings store and in an automated test on synthetic data, both with the real Electron. On the real update the settings step failed, because that Hermes range removed renderer-server.ts; this was fixed afterwards (file:// detection, backup when detection fails) and covered by unit tests and a read-only dry run, but no real settings migration has been run since the fix |
 | windows/amd64 (Windows 11) | yes | expected to work; not yet tested |
 | windows/arm64 | yes | builds; not run on arm64 hardware |
-| darwin/arm64, darwin/amd64 | yes | **untested**: cross-compiled and vetted; unit tests run in CI on macOS on every push; no real Hermes update has been run on a Mac |
+| darwin/arm64, darwin/amd64 | yes | **untested**: cross-compiled and vetted; unit tests run in CI on macOS on pushes to `main` and on pull requests; no real Hermes update has been run on a Mac |
 | linux/amd64, linux/arm64 | yes | **untested**: same as darwin; unit tests run in CI on Linux (also with the race detector) and as Linux test binaries on a real kernel (WSL2) in an audit; no real Hermes update has been run on Linux, and Linux desktop packaging is disabled upstream, AppImage paths are unverified |
 
 The matrix is the set of OS/arch pairs Hermes itself runs on (Tier 1 plus
@@ -114,6 +117,7 @@ stage key (`timings.UpdateSteps`); inside the update stage, lines of
 | 3 | procs | Check | process classes (desktop/gateway/backend/kernel); Windows pause-gate probe | - |
 | 4 | wait | Close Hermes | if anything will be stopped (D2): busy sessions -> A/F prompt (attended) or wait (unattended, real elapsed time, D3) up to `idle_wait_max_s` (`waitForIdle`); then Y confirm unless `--yes`/`--unattended`, `confirm_timeout_s` (600). A Y that came more than `confirmRecheckAfter` (60 s) after the prompt, and not after F, re-reads the busy sessions (`busySessions`; unreadable = busy); busy -> back to `waitForIdle` with a fresh idle budget, then the prompt again. Last, in every mode (F, `--yes`, `--unattended` included): `recheckLockBeforeClose` probes the checkout lock again when `Run.lockProbedAt` is more than `lockRecheckAfter` (60 s) old; held -> exit 4, nothing closed; then, on a release channel, `recheckHeadBeforeClose` reads HEAD again and a HEAD that is not `Facts.HeadFull` (or cannot be read) is exit 4, nothing closed (S1: the hold and the rollback guard decided from the pre-flight HEAD) | `ErrCancelled` (3) |
 | 5 | close | Close Hermes | pre-close hooks; graceful close; force after `graceful_close_s` with blocker diagnosis; leftover backends/kernels; **claim the marker only now** (Hermes' format v2 with our creation time where it is readable in Hermes' clock, i.e. Windows; else v1) | `ErrCancelled` (3) if the app will not exit |
+| 5b | hooks_offline | Close Hermes | skipped unless an `offline` hook is configured (`noOfflineHooks`); after the optional `statedb` compaction, before `hermes update`: `stopGatewayForOffline` (the strict form of `stopGatewayFor`, shared with the compaction: an unreadable process list, or a live `gateway_state.json` pid that is not a classified gateway, is "not stopped"; `Facts.GateStopFailed` stops a second attempt; `Facts.GatewaysStopped` counts what was stopped), then `offlineHolders` (classified desktop/backend/kernel/gateway, an unclassified live state pid, a process-list error = held, and where `platform.Access` can say (Windows) a sharing violation on `state.db`, `-wal`, `-shm`), then `copyBeforeOfflineHooks` (`statedb.backup` on: a verified copy of every database that has none made after the close and the gateway stop (`CopyResult.AfterClose`, set by `dbQuiet`: `Facts.Closed` and `Facts.GateDown`); a copy made before the close does not count; a failed copy skips the hooks), `offlineHolders` again, then `runHooks(offline, "unknown", each)` with a start line and a heartbeat (`hookHeartbeat`). The hooks run **one at a time**: `ExecHooks.Run` calls `each` after every hook (exit 0 too, not only after a timeout or Ctrl+C), the stage answers with `holdersNow`, and a holder found stops the loop: the hooks after it do not start and each gets a "skipped" attention row (`skipRemainingOfflineHooks`). The holder itself is an attention row ("the hook ran with a holder present") plus `Facts.OfflineProblems` (exit 1 in maintain, a warning row in an update); `Facts.GatewayMidHook` when a gateway is among them. `holdersNow` looks at the classified processes (a classified process is a holder at once), at the pid in `gateway_state.json` (`stateGatewayPID`: not when the record says `stopped`/`startup_failed`, not when the process was created after the record's `updated_at`), and at the files (a finding with no Hermes process behind it is probed `dbProbeTries` = 3 times, 1 s apart, before it counts). Anything found = one warning (`skipOfflineHooks`) + an attention row per hook (key `name (offline)`) + `Facts.OfflineProblems`; Ctrl+C = `apperr.StoppedPartWay` (an `ErrCancelled`, exit 3, text without "nothing was changed"; the `finally` steps reopen Hermes and restart the gateway); same flow for repair/finish and for `maintain`, not in `check` | WARN only in an update; `ErrCancelled` on Ctrl+C |
 | 6 | gateway_stop .. restart | Update, Build, Finish | `hermes update` (no `--gateway`), timeout `update_timeout_s`, gate retry once. `Facts.UpdateStarted` is set when it starts; the time of the "Stopping Windows gateway" line is kept (`GW.TStop`). When it ends, `reresolveLauncher` (D22) | - |
 | 7 | verify | Finish | gateway `code_sha` == HEAD and alive, only if a gateway ran before the update (pre-flight process list or a live pid in `gateway_state.json`; none before = not required, not started); alive on a different `code_sha` -> `restartStale` once; not alive -> start, unless `gatewayStartAllowed` says no (D21); `desktop_update_verify` (D17); known false fleet warning; tolerated relaunch exit (D21) | sets `Facts.Verified`; never flipped later |
 | 8 | settings | Finish | if verified and `auto_migrate`: backup -> migrate (Hermes is closed now) | WARN only |
@@ -124,6 +128,154 @@ stage key (`timings.UpdateSteps`); inside the update stage, lines of
 | 12b | extras | Finish | v0.7.0 `internal/extras`, `update/extras.go`: plugins (`hermes plugins check-updates --json`), hub skills (`hermes skills check`), `pm doctor` faults, check-only `pm update --check`, the stale-stable row; read-only probes side by side with time limits, one row each (`Facts.ExtraRows`). v0.8.1: plugins whose install record (`plugins/.install-metadata.json`, `hermes.PinStore`) says `--ref` or cannot be read are never offered (`PluginsResult.Held`, re-read in `UpdatePlugin`); the v0.23.0 catalog notice of `hermes update` (`Facts.CatalogNotices`, parsed in `readApplyOutput`, lines hidden by `outputFilter`) is folded into the Plugins row (`noticeText`; `noticeFallback` when the probe does not run). Runs after the relaunch and cleanup of a verified update (never in the closed window); in the check flow after `cua_status`; a run that ends early (up to date, waiting for stable, the unfinished card of `engine.go`) runs it once before its card (`runExtras`, `Run.extrasDone`). Apply (`extras.plugins`/`skills` = `ask`): only attended (console, no `--unattended`/`--yes`, no Hermes chat env or chat ancestor) and only on a verified Hermes (`applyBlock`), Y only, one question per plugin (the memory provider named, last), `hermes plugins update <name>` (no `--force`), then a read-only check (exit code, still enabled, `memory.provider` unchanged); no file is written. The plugin guard (12a, `update/pluginguard.go`) watches the Hermes update itself. Never `pm update`/`repair`/`install`; never touches the checkout | WARN only |
 | 12a | plugin_guard | Finish | the pre-flight reads `plugins.enabled`, `plugins.disabled`, `memory.provider` (`Facts.PluginsBefore`); after any run that ran `hermes update` (also an interrupted one, report only, from `finally`) `extras.Compare` finds plugins newly in `plugins.disabled` (Hermes leaves them in `plugins.enabled`, so leaving enabled is not the signal) and a cleared/changed provider; enable runs with stdin closed and a timeout and is verified by re-reading config, not by wording. Hit: WARN + `Plugins` row; attended and verified: one Y-only question, then `hermes plugins enable <n>` and, only if that worked and the provider was cleared from that plugin, `hermes config set memory.provider <old>`. Otherwise the commands are printed. Never edits `config.yaml` | WARN only |
 | 13 | summary | - | card, timings saved (also in plain mode, D5), mirror offer. v0.8.1: when `hermes update` printed its own hold (`hermes.ParseApplyHold`), exited 0 and HEAD did not move (`Facts.HermesHeld`, set in `readApplyOutput`), the headline is "Hermes did not update: it held this build (...)", there is no Version row, a `Hermes held` row is added, the exit code is 0; verify/settings/cleanup/cua/guard/extras still run (Hermes ran its up-to-date tail), post-update hooks are skipped (`heldNoUpdate`), post-relaunch hooks run; the "Holding" line may be replaced by Hermes' unrestored-stash notice, then the "This build is newer" line alone is the hold and the Hermes held row names the stash; the re-check in `UpdatePlugin` returns `StatusPinned` (not a refusal); in a repair/finish run (`Again`) the headline stays and only the row is added. The Version row counts HEAD_before..HEAD_after with git only when the new HEAD descends from the old one (a rewind says `moved back N commits`; diverged histories get no number); fallback: the `Found N new commit(s)` contract, then (main only) the forecast. The `Channel` row (after Version, also in the check card) names the channel and why: the update output's `Update channel:` line, else the check's, else the plan (`--channel`, `update.channel in safe-update.yaml`, `set in Hermes`, `Hermes default`); the Source row describes the mirror as of the check (the seed reports `Refreshed`/`Current`); after a verified update `Mirror.NewerThan` (GitHub API compare, else `git ls-remote` plus a read-only `merge-base --is-ancestor`; 4+5 s limits, 6 s overall) may add a `Newer` row (on a release channel `Mirror.NewerRelease` instead: GitHub `releases/latest`, strict `vX.Y.Z`, not a draft or prerelease, then `compare/<HEAD>...<tag>` status `ahead` = "release vX was published while this ran"; main moving is never reported there): any failure omits it and it never changes `Verified` or the exit code; `Hermes app` says why the app was not reopened. `gatewayRows` and `launcherRow` add the rows `Gateway check`, `Stale gateway`, `Gateway rescue`, `Double launch` and `Launcher` (Attention verdict; D21, D22) | exit 0 verified / 1 problem |
+
+### 3.0 The maintain flow (`ModeMaintain`)
+
+`Flow(ModeMaintain)` (stages.go, maintain.go) is the second stage list, for
+the offline hooks on a Hermes that needs no update. `hermes-safe-update
+maintain` starts it; on the attended up-to-date screen `M` (offered next to
+`R` when `offlineHooksConfigured` or a database can be compacted) sets
+`Run.toMaintain` and `Mode`, and `Execute` swaps the rest of the list from the
+`procs` stage on (`Estimator.SetKind(KindMaintain)`; the same step list as an
+update with the update-only steps expected to skip, so the footer and the
+"about N min" work unchanged).
+
+| Stage | Differs from the update |
+|---|---|
+| `stepAside`, `local`, `procs` | no `remote` (no check, no stable hold, no `--force`); the inside-a-chat stop applies; no ACL check, no channel probe, no plugin snapshot; a low-disk reading is a row, not a stop (the copy and the compaction check `statedb.min_free_gb` themselves) |
+| `wait` (`stageMaintainWait`) | "nothing to maintain" (no offline hook and no compactable database) ends the run here with `errNothingToMaintain` (exit 0, before anything closes); the same after the compaction question when it was declined (or the index is already compact) and no offline hook is configured (`stageStateDBPre`); else the update's wait and `Y`, with maintenance wording; the M answer was the confirmation (`Facts.Confirmed`) |
+| `statedb_pre`, `statedb` | as an update, minus the copies "for the update" (a declined question copies nothing; only the compaction row, not the "too big for Hermes' pre-update snapshot" rows) |
+| `close` (`stageCloseMaintain`) | no pre-close hooks, no `logFinishingAttempt`, **no update marker** (`closeHermes(forUpdate=false)`): a killed maintain run leaves no unfinished update behind. Every closing run (update, repair, maintain) claims the **run lock** right before the close (see 3.0.1) |
+| `hooks_offline` | as stage 5b; hooks see `HERMES_SAFE_UPDATE_MODE=maintain` |
+| `restart` (`stageGatewayRestore`) | `ensureGatewayRunning`, then `waitGatewayUp` (`tunables.verify_wait_s`), the running gateways are counted against `Facts.GatewaysStopped` (the shortfall is a problem here, a row in an update; Windows `start --all` serves every profile, a POSIX `gateway start` one) |
+| `relaunch` | as `desktop.relaunch` says; "verified" for `always` means no maintenance problem (`relaunchOK`); no post-relaunch hooks |
+| `summary` (`stageMaintainSummary`) | own card ("Maintenance done." / "Maintenance needs attention"); `ErrMaintenanceProblem` (exit 1) when `maintainProblems()` is not empty: an offline hook skipped, failed, timed out or interrupted, a compaction that was asked for and did not run, a gateway that did not come back |
+
+No verify, settings, post-update hooks, cleanup, cua, plugin guard or extras.
+`local` stops a maintain run with exit 4 while an update is unfinished
+(`Facts.Previous`): the gateway would be restarted on a half-updated tree.
+Ctrl+C after the close: `Execute`'s `finally` reopens and restarts as usual and
+draws `maintainInterruptedCard` (exit 3). Timing records have `kind:
+maintain` so update estimates do not learn from them.
+
+### 3.0.1 The run lock (`.hermes-safe-update-run`)
+
+Safe Update's own file in the Hermes home (`hermes.RunLock`, `update.RunLock`;
+runlock.go). Not the Hermes update marker: Hermes treats that as "an update
+owns this install" (its gateway `ensure`, the desktop relaunch, `venv_sync`
+and the updaters wait or refuse), its body is a contract shared with other
+tools (no room for a kind), and a dead marker is read as an unfinished update,
+which a killed maintenance is not.
+
+Body (plain lines): `<pid>`, `<started unix>`, `ct:<creation time, 3
+decimals>` (when readable), `kind:run|repair|maintain`, `gateways:<n>`,
+`desktop:0|1`, and `debtsince:<unix>` while it carries a debt (the age of the
+oldest debt, kept across claims; the watchdog ignores it). Claimed by `claimRunLock` at the start of `closeHermes`, in both
+modes (kind from `runKind`); `gateways` is written before each gateway stop
+(`lockGateways`, and it only grows); released last in `finally`
+(`releaseRunLock`, after the relaunch and the gateway restart).
+
+*Parsing* (`parseRunLock`, the same rules as `gateway_watchdog.py`; both test
+suites read `internal/hermes/testdata/runlock_vectors.json`): the first line is
+a pid of ASCII digits, 1..4294967295, else the lock is malformed and dead; a
+`ct:` line is digits with at most one dot, else the lock is malformed and dead
+(no NaN, Inf, sign, exponent, hex, underscore); other lines are lenient.
+
+*Claiming is atomic and fails closed* (`RunLock.Claim`): the body is written to
+a temporary file in the same folder and hard-linked to the lock name, which
+fails if the name exists, so the lock is never visible empty and two runs
+cannot both create it (a file system without hard links falls back to
+`O_EXCL`; the next rule covers its empty moment). A dead lock is replaced by
+renaming it to a unique name (only one racer's rename finds it), reading the
+renamed file back and comparing it with what was judged dead; if another run
+replaced the lock in between, the renamed file is that run's live lock and is
+linked back. A claim that fails for any other reason, or a dead lock that
+cannot be moved away, is `ErrRunLockUnusable`: the run stops with exit 4
+before it closes anything, and the text names the lock file and says to delete
+it if no run is going.
+
+*Staleness* (`RunLock.judge`, `State`): live means the pid is alive, **and**
+(only where creation times are readable, `platform.CreateTimeReadable`, which
+is Windows; elsewhere `RunLock.Created` is nil and this step is skipped) its
+creation time can be read: a run under this user's account, elevated or not
+(`--allow-elevated` exists), can be opened, so a pid that cannot be opened is
+another account's or a service's process (for instance one that took over a
+reused pid), not that run. What stays undetected is a Safe Update run under
+another account or as SYSTEM, which would be judged dead. **And** the creation
+time matches `ct:` within 2 s when there is one, **and**, only for a lock with
+no `ct:` line, `started` is not older than the last boot (`platform.BootTime`,
+the kernel's boot time, cut to whole seconds in Go and in the watchdog;
+unknown = not used). A lock with a `ct:` line is not judged by the boot time:
+a matching creation time already proves the same process, and the kernel's
+boot time moves with a forward clock step while `started` does not. A lock file
+that is empty or cannot be read counts as held while it is under 5 s old
+(a modification time in the future counts as old) and as dead after; a
+malformed body is dead at once. A lock is never live forever.
+
+*What a dead run owed is never thrown away unpaid.* `stageLocal`
+(`checkRunLock`, `recoverRunLock`): a live lock stops every run, check
+included, with exit 4. A dead lock of kind `maintain` is not fed to
+`findUnfinished` (it is a different file from the marker): the run says an
+earlier maintenance was stopped part-way and, in `restoreAfterDeadMaintain`,
+subtracts what already runs (a running gateway is no gateway debt, a running
+desktop app no desktop debt), and for what is left asks the holder check
+(`debtStartBlocked`): the killed run's hook has its own console and no Job
+Object ties it to Safe Update, so it may still be writing `state.db`; while an
+unknown process has the database open, or the process list cannot be read,
+nothing is started. The check looks at unknown holders only while no Hermes
+process (desktop, backend, kernel, gateway) runs: such a process explains open
+files, and the check cannot tell its own hold from a hook's (an unknown holder
+next to a running Hermes process is not seen; Restart Manager would name the
+holders and is not used). Then it starts the gateway when `gateways > 0` and
+none runs (not when `Facts.Previous` is set), reopens the desktop when
+`desktop:1` and `desktop.relaunch` allows and no desktop runs (not when
+`Facts.Previous` is set; a reopen that fails stays owed), and adds an "Earlier
+maintenance" row. This is `restoreDeadRunDebt`, and it runs for a dead lock of
+**any** kind in every run that is not a check, before the run knows whether it
+will close Hermes, so an up-to-date run repays too. `GW.NotStarted` is saved and cleared around the restore, so
+a refusal there does not become this run's own. Whatever was not put back stays
+**owed** (`Run.owedGateways`, `Run.owedDesktop`): the dead lock is left in
+place, and this run's own claim (right before it closes Hermes) replaces it,
+carries `gateways`/`desktop` over into the new lock (`Claim` returns the
+replaced info) and makes them this run's debt (`adoptDeadLock`:
+`Facts.GatewayBefore`, `Facts.DesktopWas`), so its own end-of-run steps put
+them back. If the pre-flight dealt with the lock, `adoptDeadLock` takes over what it left
+owed, not the replaced lock's own numbers (a part-paid lock still says all of
+it); a lock that appeared after the pre-flight is taken over minus what runs.
+Every gateway start while a gateway is owed (`gatewayStartAllowed`: verify,
+rescue, restore) and the reopen of an owed desktop app (`relaunch`) check the
+holders again first, **except** a gateway this run stopped itself
+(`Facts.GatewaysStopped > 0`: it ran when the run began) and once a holder
+check of this run came back clean (`holdersClean`: the killed hook is not
+writing). A debt cannot strand a gateway the run stopped. If the debt is still
+unpaid when the run ends (`debtLeft`), the run does not release its lock: the
+file, with its dead pid, carries the debt to the next run. A dead `run` or
+`repair` lock is handled the same way; with an unfinished update (`Previous`)
+nothing is started on that tree and the debt stays until the update is
+finished. A lock that owes nothing is removed. A debt that is more than a week
+old (`debtsince:`, else `started`) and still cannot be paid (no gateway
+installed, no way to open the desktop app) is given up with a warning.
+`Claim` that fails after it took a dead lock away hands its debt back to the
+lock that is there now (or writes the dead lock back); `takeDead` judges a
+moved file again when it was not read at judgement time and puts back
+anything that is not dead or cannot be read; `Release` retries sharing
+violations and clears the debt of a lock it cannot delete; a claim deletes
+leftover `<lock>.*.tmp` and `<lock>.dead.*` files older than an hour. A `check` only says so. Hermes'
+own launchers do not read the lock; an external watchdog should (README, "The
+run lock"), and `holdersNow` after every hook is the check for what gets
+through.
+
+*No Job Object.* Hooks and the compaction child are not put in a Windows Job
+Object with `KILL_ON_JOB_CLOSE`. A hook is the user's own code and may be in
+the middle of a transaction or a file swap on `state.db`; killing it when Safe
+Update dies (End task, console close, a Task Scheduler stop) is not clearly
+safer than letting it finish, and what makes the leftover hook harmful is a
+gateway started on top of it. The holder check before a debt start narrows
+that, and does not close it: it is not run when a killed maintenance owed
+nothing (no gateway ran, so the lock is removed without a wait), and an unknown
+holder next to a running Hermes process is not seen (see the restore above). Nested jobs are allowed from Windows 8, but the runner is
+cross-platform and the Windows-only path cannot be exercised here. Kept as a
+limit in the README.
 
 Closing on Linux (stage 5) is one `SIGTERM` to the Electron main process (never
 a `--type=` helper, never twice), then the `graceful_close_s` wait, then
@@ -153,7 +305,7 @@ tool stopped on every abort path; if it did not stop the gateway itself,
 cua_status, summary. It never stops, closes, updates or relaunches anything,
 and never moves HEAD or the branch, or touches the index or the working tree
 of the checkout (`TestCheckLeavesHeadIndexAndWorkingTreeAlone` pins this
-against a sandbox with real git). What it does write (decision F1 in the build notes):
+against a sandbox with real git). What it does write:
 
 | Where | What | Why |
 |---|---|---|
@@ -263,7 +415,7 @@ running the same `hermes update` argv; it adds no rebuild step.
   the run without repairing"); R continues as if confirmed (no second
   Y; busy-session wait, lock re-check and pre-flight stops still apply), any
   other key or the timeout exits 0 with today's card.
-  Worst case with nobody there (F3): the first extras question waits one
+  Worst case with nobody there: the first extras question waits one
   `confirm_timeout_s` (default 600 s); the other extras questions are skipped
   (the Plugins/Skills row says why), then the repair offer waits one more, so
   at most 2 x `confirm_timeout_s` (20 min by default), not one per plugin.
@@ -286,6 +438,7 @@ running the same `hermes update` argv; it adds no rebuild step.
 | `.hermes-update-in-progress` | shared with Hermes | `<pid>\n<epoch>\n`, refreshed every 120 s |
 | `backups/settings-<stamp>/` | tool | Local Storage copy + UI json + `manifest.json`; newest 3 kept |
 | `state.db`, `profiles/*/state.db` | Hermes | read-only SQLite (`mode=ro`, busy timeout); unreadable = busy |
+| `backups/safe-update-statedb/<profile>-<stamp>.db` | tool | verified `VACUUM INTO` copy of a `state.db` over 1 GiB; Hermes' code never opens it: `statedb.HermesOptimizeCheck` copies it to `cache/scratch/safe-update-fts-*` and asks Hermes' own `fts_optimize_available()` there (Hermes' Python, empty temp `HERMES_HOME`, 120 s, tree kill), then deletes the throwaway; any failure falls back to the mirrored probe (`hermes.ProbeVerified`) |
 | `gateway_state.json` | Hermes | read: `code_sha`, `pid` |
 | `config.yaml` | Hermes | read-only: `update.installs.<id>.channel` (D19); never written by a run |
 | `hermes-agent/.git/hermes-update.lock` | Hermes | probed with a non-blocking try-lock that is given back at once (D20); never created, never written |
@@ -310,16 +463,16 @@ Missing and broken files:
 Errors are wrapped with `%w`; callers use `errors.Is/As`. One function,
 `apperr.ExitCode`, maps them (only `cmd` calls `os.Exit`).
 
-| Code | Meaning |
-|---|---|
-| 0 | done: update verified, check finished, already up to date, waiting for stable, or Hermes itself held the build (nothing failed) |
-| 1 | the update ran but needs attention (RESULT PROBLEM), a run that asks nobody and left an unfinished update alone (card: "was not retried", 3.2), or an unexpected error. A `hermes update` exit 1 that is only Hermes' own unconfirmed gateway relaunch is OK, not 1 (D21) |
-| 2 | no way to run Hermes was found: no launcher, and (`run`, `check`) Hermes cannot be run through its managed Python either (D22) |
-| 3 | cancelled before anything changed (user, timeout, idle wait exceeded, app would not exit, untested platform declined, Ctrl+C) |
-| 4 | pre-flight stop: another update holds the marker or Hermes' checkout lock, running elevated (`--allow-elevated` overrides), `tools\` entries the account cannot open (`preflight.acl_check`), missing ARM64 build tools (`preflight.arm64_toolchain: stop`), low disk, update check failed (D1); `update.channel: stable` on a Hermes without channels, or a release check that cannot resolve or read (D19); the rollback guard said no (D19, `older_release: ask`), or `repair`, `--force` or an unfinished update while waiting for stable; `channel set` refused or failed |
-| 5 | not a managed source checkout: nothing changed, advice printed |
-| 6 | settings command refused because the desktop app is running |
-| 64 | bad command line or invalid configuration |
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | done: update verified, check finished, already up to date, waiting for stable (a pinned run only when its pin is installed), Hermes itself held the build (nothing failed), or a pinned run whose pin is already installed while a newer release is out (`Pinned vX; vY available, not applied`; `internal/update/target.go`, `targetGate`) | Nothing; for the pin case move or drop the pin |
+| 1 | the update ran but needs attention (RESULT PROBLEM), a run that asks nobody and left an unfinished update alone (card: "was not retried", 3.2), Hermes went to a release newer than the pin (`ErrUpdateProblem`, "Hermes went to vY, newer than the pin vX", red Target row; stages.go summary), the installed version after a pinned update is below the pin, has commits past it or is unreadable, or Hermes stayed on another build ("the pinned release vX is not confirmed"), or an unexpected error. A `hermes update` exit 1 that is only Hermes' own unconfirmed gateway relaunch is OK, not 1 (D21). `maintain`: an offline hook failed, timed out or was skipped, a compaction that was asked for did not run, or the gateway did not come back (`ErrMaintenanceProblem`; the hooks are the whole job there, so unlike an update they are not warn-only) | Read RESULT and the card; for a pin overshoot Hermes stays on the newer release (Safe Update cannot install a tag) |
+| 2 | no way to run Hermes was found: no launcher, and (`run`, `check`) Hermes cannot be run through its managed Python either (D22) | Check `paths.hermes_home` and the launcher |
+| 3 | cancelled before anything changed (user, timeout, idle wait exceeded, app would not exit, untested platform declined, Ctrl+C); also Ctrl+C that cut off an offline hook (`apperr.StoppedPartWay`: the text says the database may have changed) | Run again when idle |
+| 4 | pre-flight stop (`ErrPreflightStop`): another update holds the marker or Hermes' checkout lock, running elevated (`--allow-elevated` overrides), `tools\` entries the account cannot open (`preflight.acl_check`), missing ARM64 build tools (`preflight.arm64_toolchain: stop`), low disk, update check failed (D1), including a release check that failed twice (a GitHub timeout or connect error is retried once after 20 s; any other failure is not); `update.channel: stable` on a Hermes without channels, or a release check that cannot resolve or read (D19); the rollback guard said no (D19, `older_release: ask`), or `repair`, `--force` or an unfinished update while waiting for stable; `channel set` refused or failed; `update.target` / `--target` cannot be met (`Target: vX NOT REACHABLE`: unknown or unpublished tag, Hermes would install another release, the pin not installed while Hermes waits for the next release or the wait for stable keeps the installed build, pin older than the install without `--allow-rollback`, main or a preview channel, installed version unreadable, or the re-check right before `hermes update` found a newer release or failed: then `hermes update` is not run and Hermes is brought back) | Read the STOP line; the README's exit-code table lists each pin and retry stop with its fix |
+| 5 | not a managed source checkout: nothing changed, advice printed | Update Hermes the way it was installed, or set `paths.checkout` |
+| 6 | settings command refused because the desktop app is running | Close the app and run it again |
+| 64 | bad command line or invalid configuration | The message names the option or the line |
 
 Rules: post-update steps (settings, hooks, relaunch, GC, cua) can only add
 WARN rows; they never change a verified result. Unrecognised Hermes output
@@ -682,8 +835,9 @@ Short notes on how individual packages work.
   (`execx.Cmd.KillTree` -> `Procs.KillTree`, as for `hermes update`),
   working dir = the hook's `dir` or the Hermes home, env
   `HERMES_SAFE_UPDATE_STAGE` / `_RESULT` / `_HOME` (Hermes root, not a
-  profile) / `_CHECKOUT` / `_PYTHON` (Hermes' managed Python), built by
-  `Run.hookEnv` for every hook point. All five are always present; an
+  profile) / `_CHECKOUT` / `_PYTHON` (Hermes' managed Python) / `_MODE`
+  (`update` or `maintain`), built by
+  `Run.hookEnv` for every hook point. All six are always present; an
   unknown or non-absolute path is `""`. `_PYTHON` is asked for through
   `Deps.ManagedPython` (`hermes.ManagedPython`, a fresh glob) when the hook
   runs, because `hermes update` replaces the versioned interpreter folder:
@@ -696,7 +850,10 @@ Short notes on how individual packages work.
   `pre-close` runs at the start of the close stage (result `unknown`),
   `post-update` after a verified update only, with Hermes still closed
   (stage 9, before the relaunch), `post-relaunch` right after a successful
-  relaunch, whatever the result.
+  relaunch, whatever the result. `offline` (stage 5b) has its own checks and
+  rules (3, stage 5b; `config.DefaultOfflineHookTimeoutS` = 1800 s where the
+  other points get `DefaultHookTimeoutS` = 300 s, via `config.DefaultTimeoutFor`)
+  and is the only point a `maintain` run uses.
 - Timings history (`timings.LoadHistory/SaveHistory`): JSON with
   indent 1; a malformed record is skipped, a corrupt file is replaced on
   save; full updates (a `desktop` or `verify` step) and everything else are

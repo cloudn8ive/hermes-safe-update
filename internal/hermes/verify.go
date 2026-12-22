@@ -70,8 +70,11 @@ type VerifyResult struct {
 	RelaunchTolerated string
 	Line              string
 	// Note explains a PROBLEM whose cause Hermes' exit code names (rc 2: another
-	// update holds the install); "" otherwise. Shown next to Line, not in it.
+	// update holds the install) or that Hermes says changed nothing (rc 1 with
+	// "No update was applied"); "" otherwise. Shown next to Line, not in it.
 	Note string
+	// NotApplied: Note is the rc 1 "changed nothing" case (NotAppliedNote).
+	NotApplied bool
 }
 
 // EvaluateUpdate decides RESULT OK / PROBLEM. Two exit-1 cases count as OK,
@@ -103,6 +106,10 @@ func EvaluateUpdate(in VerifyInput) VerifyResult {
 	default:
 		r.Line = fmt.Sprintf("RESULT: PROBLEM (update rc=%d, gateway on new code=%t, desktop verify rc=%d)", in.RC, r.CodeOK, in.VerifyRC)
 		r.Note = ConcurrentUpdateNote(in.RC, in.Output)
+		if r.Note == "" {
+			r.Note = NotAppliedNote(in.RC, in.Output)
+			r.NotApplied = r.Note != ""
+		}
 	}
 	return r
 }

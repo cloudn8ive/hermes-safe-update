@@ -220,8 +220,8 @@ func TestE2ERepairCommandAsksTheUsualY(t *testing.T) {
 	w.transcript("repair-command")
 	w.wantCode(apperr.OK)
 	w.wantFlat("No new commits; repairing: the update steps run again.",
-		"Hermes will close to repair this install: the update steps run again (dependencies, builds, gateway restart); that takes about",
-		"Press Y to repair it now", "Repair finished and verified.")
+		"This repairs the Hermes install: Hermes closes and the update steps run again (dependencies, builds, gateway restart); that takes about",
+		"Press Y to start the repair", "Repair finished and verified.")
 	w.noScreen("Press R", "Hermes is up to date")
 	w.wantUnchangedHead()
 }

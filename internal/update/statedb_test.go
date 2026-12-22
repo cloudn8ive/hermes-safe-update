@@ -27,6 +27,31 @@ type fakeSD struct {
 	// has work (the old behaviour: offered).
 	work   map[string]statedb.Compaction
 	probed []string
+	// own scripts Hermes' own check per profile (the profile is read from the
+	// copy's file name); a profile not listed gets no answer.
+	own     map[string]statedb.HermesCheck
+	ownReqs []statedb.HermesCheckReq
+	ownFn   func(statedb.HermesCheckReq) statedb.HermesCheck
+	// closed says Hermes has been closed. A copy made before that is an early
+	// one (before the compaction question); see backedUp.
+	closed func() bool
+	early  []string
+}
+
+func (f *fakeSD) HermesCompaction(_ context.Context, req statedb.HermesCheckReq) statedb.HermesCheck {
+	f.mu.Lock()
+	f.ownReqs = append(f.ownReqs, req)
+	fn, own := f.ownFn, f.own
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	for profile, c := range own {
+		if strings.Contains(req.Source, profile+"-") {
+			return c
+		}
+	}
+	return statedb.HermesCheck{Reason: "not scripted"}
 }
 
 func (f *fakeSD) CompactionWork(_ context.Context, path string) statedb.Compaction {
@@ -54,6 +79,9 @@ func (f *fakeSD) Ignored(string) []string { return f.ignored }
 func (f *fakeSD) Backup(_ context.Context, req statedb.BackupReq) (statedb.BackupResult, error) {
 	f.mu.Lock()
 	f.backups = append(f.backups, req)
+	if f.closed != nil && !f.closed() {
+		f.early = append(f.early, req.Src.Profile)
+	}
 	fn := f.backupFn
 	f.mu.Unlock()
 	if fn != nil {
@@ -72,14 +100,28 @@ func (f *fakeSD) resize(profile string, size int64) {
 	}
 }
 
+// backedUp lists the databases copied. Since v0.10.0 an attended run copies
+// before the compaction question (Hermes' own check runs on that copy) and,
+// after a Y, copies again once Hermes is closed; backedUp then lists only the
+// copies made after the close (the ones the compaction tests are about).
+// earlyBackedUp lists every copy made before Hermes was closed.
 func (f *fakeSD) backedUp() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []string
+	var all []string
 	for _, b := range f.backups {
-		out = append(out, b.Src.Profile)
+		all = append(all, b.Src.Profile)
 	}
-	return out
+	if n := len(f.early); n < len(all) {
+		return all[n:]
+	}
+	return all
+}
+
+func (f *fakeSD) earlyBackedUp() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.early...)
 }
 
 const (
@@ -104,6 +146,7 @@ func sdHarness(t *testing.T, version string, noCommand ...bool) (*harness, *fake
 		{Profile: "default", Path: tHome + `\state.db`, Size: gib + gib/4},
 		{Profile: "work", Path: tHome + `\profiles\work\state.db`, Size: 4*gib + gib/2},
 	}}
+	sd.closed = func() bool { return len(h.app.Calls()) > 0 }
 	h.sd = sd
 	h.gw.onStop = func() { h.procs.Remove(200) } // a stopped gateway is gone from the process table
 	return h, sd
@@ -637,12 +680,12 @@ func TestStateDBCheckRowSaysCompactForTheOnesThatAre(t *testing.T) {
 		not  []string
 	}{
 		{"both compact", map[string]statedb.Compaction{"default": compactNoWork, "work": compactNoWork},
-			[]string{"work 4.5 GB, default 1.2 GB over Hermes' 1 GiB snapshot limit (search index already compact; Safe Update keeps its own copy)"},
+			[]string{"work 4.5 GB, default 1.2 GB over Hermes' 1 GiB snapshot limit (search index already compact; Safe Update keeps its own copy; " + storedDataNote + ")"},
 			[]string{"offers to compact"}},
 		{"one compact", map[string]statedb.Compaction{"work": compactNoWork},
-			[]string{"offers to compact default first (work: search index already compact; Safe Update keeps its own copy)"}, nil},
+			[]string{"offers to compact default first (work: search index already compact; Safe Update keeps its own copy; " + storedDataNote + ")"}, nil},
 		{"unknown", map[string]statedb.Compaction{"default": {Verdict: statedb.Unknown, Reason: "x"}},
-			[]string{"an attended update offers to compact it first", "could not tell whether compaction helps for default"}, nil},
+			[]string{"an attended update offers to compact it first", "whether compaction helps for default is checked with Hermes' own code during the update"}, []string{"could not tell"}},
 		{"work", nil, []string{"an attended update offers to compact it first"}, []string{"could not tell", "already compact"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

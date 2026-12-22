@@ -8,7 +8,7 @@ No new commits; repairing: the update steps run again.
 running: desktop, gateway, backend
 gateway pause check: OK (default (pid 8211))
 == 2/5 Close Hermes
-Hermes will close to repair this install: the update steps run again (dependencies, builds, gateway restart); that takes about 6 min (rough: no earlier runs like this; uses defaults). Press Y to repair it now, any other key to abort (auto-abort in 10 min).
+This repairs the Hermes install: Hermes closes and the update steps run again (dependencies, builds, gateway restart); that takes about 6 min (rough: no earlier runs like this; uses defaults). Press Y to start the repair. Any other key aborts, and nothing is changed (auto-abort in 10 min).
 == Close
 closing desktop app (pid 4242)
 stopping leftover backend pid 5310
